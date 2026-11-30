@@ -137,6 +137,14 @@
         open.textContent = "Unduh / buka";
         open.addEventListener("click", () => downloadReviewDocument(id, doc));
         row.append(detail, open);
+        if (["ktp", "supporting_doc"].includes(doc.kind) && /\.pdf$/i.test(doc.original_name)) {
+          const verify = document.createElement("button");
+          verify.type = "button";
+          verify.className = "secondary-button";
+          verify.textContent = "Verifikasi tanda tangan";
+          verify.addEventListener("click", () => verifyReviewDocument(id, doc, verify));
+          row.append(verify);
+        }
         docs.append(row);
       });
       document.querySelector("#rejection-reason").value = "";
@@ -165,6 +173,24 @@
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
     } catch (error) {
       if (!handleAuthError(error)) showMessage(error.message);
+    }
+  }
+
+  async function verifyReviewDocument(id, doc, button) {
+    button.disabled = true;
+    try {
+      const { body } = await api(
+        "/api/admin/applications/" + encodeURIComponent(id) +
+        "/documents/" + encodeURIComponent(doc.kind) + "/verify"
+      );
+      const message = body.status === "VALID"
+        ? `VALID · ${body.signer} · ${body.signing_time || "waktu tidak tersedia"}`
+        : `INVALID · ${body.reason}`;
+      showMessage(message, body.status === "VALID");
+    } catch (error) {
+      if (!handleAuthError(error)) showMessage(error.message);
+    } finally {
+      button.disabled = false;
     }
   }
 

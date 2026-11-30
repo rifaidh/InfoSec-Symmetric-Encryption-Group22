@@ -65,7 +65,8 @@ input[type=file] { max-width: 100%; color: var(--muted); font-size: 10px; }
 .danger-button:hover { background: #863c33; }
 .decision-actions { margin-top: 11px; display: flex; flex-wrap: wrap; gap: 9px; }
 .review-document-list { display: grid; gap: 8px; }
-.review-document { padding: 10px 11px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line); border-radius: 9px; }
+.review-document { padding: 10px 11px; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 9px; }
+.review-document > div { flex: 1 1 140px; }
 .review-document strong, .review-document small { display: block; }
 .review-document strong { font-size: 10px; }
 .review-document small { margin-top: 4px; color: var(--muted); font-size: 9px; }

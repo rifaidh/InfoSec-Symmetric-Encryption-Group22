@@ -156,6 +156,14 @@
           <h1 id="application-title">Pendaftaranmu sedang diproses.</h1>
           <p id="application-description"></p>
           <p class="application-reason hidden" id="application-reason"></p>
+          <div class="application-package hidden" id="application-signature-panel">
+            <h2>Tanda tangan digital dokumen PDF</h2>
+            <p id="application-signing-key-status">Status kunci tanda tangan sedang dimuat.</p>
+            <div class="application-actions">
+              <button class="secondary-button generate-signing-key" type="button">Buat key pair tanda tangan</button>
+            </div>
+            <div id="application-signature-documents"></div>
+          </div>
           <div class="application-package hidden" id="application-request">
             <h2>Admin meminta akses dokumen</h2>
             <p>Setujui permintaan ini untuk membuat kunci simetris dan salinan dokumen terenkripsi khusus pemeriksaan rekening.</p>
@@ -200,6 +208,13 @@
         </section>
         <section class="documents-section">
           <div class="section-heading"><div><span class="panel-kicker">ARSIP PRIBADI</span><h2>Dokumenmu</h2><p>File yang kamu unggah saat membuka rekening.</p></div><span class="document-count" id="document-count">0 dokumen</span></div>
+          <div class="signature-panel hidden" id="dashboard-signature-panel">
+            <div>
+              <strong>Key pair tanda tangan digital</strong>
+              <p id="dashboard-signing-key-status">Status kunci tanda tangan sedang dimuat.</p>
+            </div>
+            <button class="secondary-button generate-signing-key" type="button">Buat key pair</button>
+          </div>
           <div class="document-list" id="document-list"></div>
         </section>
         <footer class="dashboard-footer"><span>Ruang digital banking <span class="brand-period">.</span></span><span>Untuk bantuan, hubungi tim layanan nasabah.</span></footer>

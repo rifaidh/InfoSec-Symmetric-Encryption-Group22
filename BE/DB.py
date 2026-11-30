@@ -49,6 +49,22 @@ CREATE TABLE IF NOT EXISTS admin_keys (
     UNIQUE (admin_id, key_id)
 );
 
+CREATE TABLE IF NOT EXISTS user_keys (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id               INTEGER NOT NULL REFERENCES users(id),
+    key_id                TEXT UNIQUE NOT NULL,
+    public_key_pem        BLOB NOT NULL,
+    certificate_pem       BLOB NOT NULL,
+    encrypted_private_key BLOB NOT NULL,
+    algorithm             TEXT NOT NULL DEFAULT 'RSA-PKCS1v15-SHA256',
+    active                INTEGER NOT NULL DEFAULT 1,
+    created_at            TEXT NOT NULL,
+    UNIQUE (user_id, key_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_keys_one_active
+    ON user_keys(user_id) WHERE active=1;
+
 CREATE TABLE IF NOT EXISTS account_applications (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id             INTEGER NOT NULL UNIQUE REFERENCES users(id),
