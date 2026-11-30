@@ -42,12 +42,13 @@
 
   function setPanelState(status) {
     const imported = status === "pending_review";
-    document.querySelector("#package-import-panel").classList.toggle("hidden", imported);
+    document.querySelector("#request-access-panel").classList.toggle("hidden", status !== "pending_request");
+    document.querySelector("#package-import-panel").classList.toggle("hidden", status === "pending_request" || imported);
     document.querySelector("#documents-panel").classList.toggle("hidden", !imported);
     document.querySelector("#decision-panel").classList.toggle("hidden", !imported);
     document.querySelector("#detail-status").textContent = imported
       ? "Siap ditinjau"
-      : "Menunggu paket email";
+      : status === "pending_request" ? "Belum diminta" : "Menunggu paket WhatsApp";
     document.querySelector("#detail-status").classList.toggle("ready", imported);
   }
 
@@ -76,7 +77,7 @@
         identity.append(name, email);
         const state = document.createElement("span");
         state.className = "status-pill" + (item.status === "pending_review" ? " ready" : "");
-        state.textContent = item.status === "pending_review" ? "Review" : "Paket email";
+        state.textContent = item.status === "pending_review" ? "Review" : item.status === "pending_request" ? "Minta akses" : "Paket WhatsApp";
         button.append(identity, state);
         button.addEventListener("click", () => openApplication(item.id));
         list.append(button);
@@ -170,14 +171,16 @@
   document.querySelector("#package-import-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!selectedId) return;
-    const fileInput = document.querySelector("#key-package-file");
-    if (!fileInput.files.length) return showMessage("Pilih file paket kunci dari email.");
-    const formData = new FormData();
-    formData.append("package", fileInput.files[0]);
+    const packageText = document.querySelector("#key-package-text");
+    if (!packageText.value.trim()) return showMessage("Tempel teks paket kunci dari WhatsApp.");
     try {
       await api("/api/admin/applications/" + encodeURIComponent(selectedId) +
-        "/key-package/import", { method: "POST", body: formData });
-      fileInput.value = "";
+        "/key-package/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ package_text: packageText.value.trim() }),
+        });
+      packageText.value = "";
       showMessage("Paket cocok. Dokumen siap ditinjau.", true);
       await openApplication(selectedId);
     } catch (error) {
@@ -213,6 +216,17 @@
   }
 
   document.querySelector("#approve-application").addEventListener("click", () => decide("approve"));
+  document.querySelector("#request-review-access").addEventListener("click", async () => {
+    if (!selectedId) return;
+    try {
+      await api("/api/admin/applications/" + encodeURIComponent(selectedId) + "/request-access",
+                { method: "POST" });
+      await openApplication(selectedId);
+      showMessage("Permintaan akses tersedia di halaman pemohon.", true);
+    } catch (error) {
+      if (!handleAuthError(error)) showMessage(error.message);
+    }
+  });
   document.querySelector("#reject-application").addEventListener("click", () => decide("reject"));
   document.querySelector("#refresh-applications").addEventListener("click", loadApplications);
   document.querySelector("#admin-logout").addEventListener("click", async () => {

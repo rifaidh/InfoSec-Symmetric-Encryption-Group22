@@ -24,11 +24,14 @@
 
   async function request(path, options = {}) {
     const token = sessionStorage.getItem(TOKEN_KEY);
+    const { parseJson = true, ...fetchOptions } = options;
     const headers = new Headers(options.headers || {});
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    const response = await fetch(path, { ...options, headers });
+    const response = await fetch(path, { ...fetchOptions, headers });
     const contentType = response.headers.get("content-type") || "";
-    const body = contentType.includes("application/json") ? await response.json() : null;
+    const body = (parseJson || !response.ok) && contentType.includes("application/json")
+      ? await response.json()
+      : null;
     if (!response.ok) {
       if (response.status === 401 && token) clearSession();
       const message = response.status === 413
@@ -248,7 +251,8 @@
 
     const status = body.status;
     const labels = {
-      pending_key_delivery: "Menunggu paket email",
+      pending_request: "Menunggu permintaan admin",
+      pending_key_delivery: "Menunggu paket WhatsApp",
       pending_review: "Menunggu pemeriksaan admin",
       approved: "Rekening disetujui",
       rejected: "Pendaftaran ditolak",
@@ -257,23 +261,24 @@
     const description = document.querySelector("#application-description");
     const reason = document.querySelector("#application-reason");
     const packagePanel = document.querySelector("#application-package");
+    const requestPanel = document.querySelector("#application-request");
     document.querySelector("#application-status").textContent = labels[status] || "Status aplikasi";
     reason.classList.add("hidden");
     packagePanel.classList.add("hidden");
+    requestPanel.classList.add("hidden");
 
-    if (status === "pending_key_delivery") {
+    if (status === "pending_request") {
+      title.textContent = "Pendaftaran diterima.";
+      description.textContent = "Admin bank akan meminta akses dokumenmu. Muat ulang setelah admin mengirim permintaan.";
+    } else if (status === "pending_key_delivery") {
       title.textContent = "Satu langkah lagi sebelum pemeriksaan.";
-      description.textContent = "Pendaftaran tersimpan. Kirim paket kunci terenkripsi melalui email ke pihak bank agar admin dapat memeriksa dokumenmu.";
-      packagePanel.classList.remove("hidden");
-      const emailAddress = body.review_email || "";
-      const mailLink = document.querySelector("#send-package-email");
-      mailLink.href = emailAddress
-        ? "mailto:" + encodeURI(emailAddress) +
-          "?subject=" + encodeURIComponent("Paket kunci aplikasi rekening " + body.id) +
-          "&body=" + encodeURIComponent("Halo Admin Bank,\n\nBerikut paket kunci untuk aplikasi rekening dengan ID " + body.id + ".\n\nTerima kasih.")
-        : "#";
-      mailLink.classList.toggle("disabled-link", !emailAddress);
-      mailLink.setAttribute("aria-disabled", String(!emailAddress));
+      description.textContent = body.key_package_ready
+        ? "Paket siap. Buka WhatsApp dan kirim teks paket kunci ke admin bank."
+        : "Admin meminta akses ke dokumenmu. Setujui permintaan untuk membuat paket terenkripsi.";
+      (body.key_package_ready ? packagePanel : requestPanel).classList.remove("hidden");
+      document.querySelector("#package-delivery-status").textContent = body.review_whatsapp
+        ? "Pesan akan diarahkan ke nomor WhatsApp admin yang dikonfigurasi."
+        : "Nomor admin belum dikonfigurasi. Pilih kontak admin saat WhatsApp terbuka.";
     } else if (status === "pending_review") {
       title.textContent = "Dokumenmu sedang diperiksa.";
       description.textContent = "Paket kunci sudah diterima sistem. Admin bank sedang meninjau dokumen. Nomor rekening akan ditampilkan setelah pendaftaran disetujui.";
@@ -289,21 +294,82 @@
     }
   }
 
-  async function downloadKeyPackage() {
-    const button = document.querySelector("#download-key-package");
+  async function sendKeyPackageWhatsApp() {
+    const button = document.querySelector("#send-package-whatsapp");
     button.disabled = true;
     try {
-      const { response } = await request("/api/me/application/key-package");
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "key-package.json";
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("Paket kunci diunduh. Lampirkan file tersebut ke email bank.");
+      const { response } = await request("/api/me/application/key-package", { parseJson: false });
+      const packageText = await response.text();
+      const packageData = JSON.parse(packageText);
+      const { body } = await request("/api/me/application");
+      if (!body.review_whatsapp && !window.confirm("Nomor WhatsApp admin belum dikonfigurasi. Pastikan memilih kontak admin sebelum mengirim pesan. Lanjutkan?")) return;
+      const message = `Paket kunci pemeriksaan rekening\nNama pemohon: ${body.applicant_name}\nID aplikasi: #${packageData.application_id}\n\nSalin hanya teks JSON di bawah ini untuk diimpor ke halaman admin:\n${packageText}`;
+      const url = body.review_whatsapp
+        ? `https://wa.me/${body.review_whatsapp}?text=${encodeURIComponent(message)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
+      window.location.assign(url);
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function toBase64(bytes) {
+    let binary = "";
+    bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+    return btoa(binary);
+  }
+
+  function publicKeyBytes(pem) {
+    const base64 = pem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s/g, "");
+    return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  }
+
+  async function grantReviewAccess() {
+    const button = document.querySelector("#grant-review-access");
+    button.disabled = true;
+    try {
+      if (!window.crypto?.subtle) throw new Error("Browser membutuhkan HTTPS atau localhost untuk membuat kunci.");
+      const { body: material } = await request("/api/me/application/review-material");
+      const kinds = ["ktp", "supporting_doc", "selfie_video"];
+      if (material.documents.length !== kinds.length ||
+          !kinds.every((kind) => material.documents.some((doc) => doc.kind === kind))) {
+        throw new Error("Dokumen aplikasi tidak lengkap.");
+      }
+      const dek = crypto.getRandomValues(new Uint8Array(32));
+      const aesKey = await crypto.subtle.importKey("raw", dek, "AES-GCM", false, ["encrypt"]);
+      const rsaKey = await crypto.subtle.importKey(
+        "spki", publicKeyBytes(material.public_key_pem),
+        { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]
+      );
+      const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, rsaKey, dek));
+      const form = new FormData();
+      form.append("wrapped_dek", toBase64(wrapped));
+      for (const kind of kinds) {
+        const { response } = await request(
+          "/api/me/application/review-material/" + encodeURIComponent(kind),
+          { parseJson: false }
+        );
+        const original = await response.arrayBuffer();
+        const nonce = crypto.getRandomValues(new Uint8Array(12));
+        const aad = new TextEncoder().encode(
+          `ruang-review-v1|${material.application_id}|${material.user_id}|${kind}`
+        );
+        const combined = new Uint8Array(await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 }, aesKey, original
+        ));
+        const ciphertext = new Uint8Array(32 + combined.length - 16);
+        ciphertext.set(new TextEncoder().encode("RVD1"), 0);
+        ciphertext.set(nonce, 4);
+        ciphertext.set(combined.slice(-16), 16);
+        ciphertext.set(combined.slice(0, -16), 32);
+        form.append(kind, new Blob([ciphertext]), kind + ".bin");
+      }
+      const { body: grant } = await request("/api/me/application/grant-access", { method: "POST", body: form });
+      dek.fill(0);
+      await showApplication();
+      showToast(grant.message);
     } catch (error) {
       showToast(error.message, true);
     } finally {
@@ -366,7 +432,7 @@
       showAuth("login");
       loginForm.elements.email.value = registeredEmail;
       loginForm.elements.password.value = "";
-      setMessage(loginMessage, body.message + ". Masuk untuk melihat status dan mengirim paket kunci melalui email.", "success");
+      setMessage(loginMessage, body.message + ". Masuk untuk melihat status dan mengirim paket kunci melalui WhatsApp.", "success");
       loginPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
       if (Object.keys(error.fields || {}).length) {
@@ -446,7 +512,8 @@
   }
   document.querySelector("#logout-button").addEventListener("click", logout);
   document.querySelector("#application-logout").addEventListener("click", logout);
-  document.querySelector("#download-key-package").addEventListener("click", downloadKeyPackage);
+  document.querySelector("#send-package-whatsapp").addEventListener("click", sendKeyPackageWhatsApp);
+  document.querySelector("#grant-review-access").addEventListener("click", grantReviewAccess);
 
   if (sessionStorage.getItem(TOKEN_KEY)) {
     request("/api/session").then(({ body }) => {

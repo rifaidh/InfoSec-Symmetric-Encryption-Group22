@@ -156,14 +156,18 @@
           <h1 id="application-title">Pendaftaranmu sedang diproses.</h1>
           <p id="application-description"></p>
           <p class="application-reason hidden" id="application-reason"></p>
+          <div class="application-package hidden" id="application-request">
+            <h2>Admin meminta akses dokumen</h2>
+            <p>Setujui permintaan ini untuk membuat kunci simetris dan salinan dokumen terenkripsi khusus pemeriksaan rekening.</p>
+            <button class="primary-button" id="grant-review-access" type="button">Setujui dan buat paket kunci</button>
+          </div>
           <div class="application-package hidden" id="application-package">
-            <h2>Kirim paket kunci lewat email</h2>
-            <p>Unduh paket kunci terenkripsi, lalu lampirkan sendiri ke email bank. Paket tidak berisi dokumen atau kunci simetris dalam bentuk terbuka.</p>
+            <h2>Paket kunci untuk admin</h2>
+              <p id="package-delivery-status">Paket kunci terenkripsi siap dikirim sebagai teks lewat WhatsApp.</p>
             <div class="application-actions">
-              <button class="primary-button" id="download-key-package" type="button">Unduh paket kunci</button>
-              <a class="secondary-button" id="send-package-email" href="#">Buka email</a>
+                <button class="primary-button" id="send-package-whatsapp" type="button">Kirim ke WhatsApp admin</button>
             </div>
-            <p class="field-hint">Pengiriman dilakukan manual. Pastikan file key-package.json terlampir sebelum mengirim email.</p>
+              <p class="field-hint">WhatsApp akan membuka pesan berisi paket kunci yang sudah dibungkus dengan public key admin. Periksa penerima lalu tekan Kirim. Admin menyalin teks pesan dan menempelkannya pada halaman impor.</p>
           </div>
           <button class="text-button application-logout" id="application-logout" type="button">Keluar</button>
         </div>

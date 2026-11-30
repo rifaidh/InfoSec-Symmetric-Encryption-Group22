@@ -2,7 +2,7 @@
 
 Ruang is a Flask + SQLite prototype for online account registration. Applicants enter personal details and upload a KTP, supporting document, and selfie video. New applications now wait for a bank admin to review and approve or reject them. Existing accounts remain active.
 
-The backend already encrypts customer profile and document data through BE/Hooks.py and BE/ciphers.py. Assignment 2 adds a separate temporary review copy encrypted with a random per-application AES-256-GCM key. That DEK is wrapped with the provisioned bank reviewer RSA public key. The applicant downloads the wrapped-key package and attaches it to an email to the bank admin; email delivery is manual. The admin imports the package in the admin page before reviewing documents.
+The backend already encrypts customer profile and document data through BE/Hooks.py and BE/ciphers.py. The admin first requests access to a pending application. The applicant accepts the request: their browser creates a random per-application AES-256-GCM key, encrypts temporary review copies, and wraps the key with the provisioned bank reviewer RSA public key. The applicant opens a prefilled WhatsApp message containing the JSON key package, checks the admin recipient, and presses Send. The admin pastes the JSON into the import form before reviewing documents.
 
 ## Run the app
 
@@ -10,7 +10,7 @@ Install dependencies:
 
     pip install -r requirements.txt
 
-Set required environment variables in the shell. Use different random secrets for MASTER_KEY, LOOKUP_KEY, and BANK_REVIEW_KEY_ENCRYPTION_KEY. The last variable must be 64 hexadecimal characters. Set ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NAME, and BANK_REVIEW_EMAIL as well.
+Set required environment variables in the shell. Use different random secrets for MASTER_KEY, LOOKUP_KEY, and BANK_REVIEW_KEY_ENCRYPTION_KEY. The last variable must be 64 hexadecimal characters. Set ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_NAME as well.
 
 Provision the reviewer account and RSA key, then start Flask:
 
@@ -19,16 +19,17 @@ Provision the reviewer account and RSA key, then start Flask:
 
 Open http://127.0.0.1:5000. Applicants use the regular login page. After admin login, the app redirects to /admin.
 
-The frontend opens an email draft addressed to BANK_REVIEW_EMAIL, but does not send automatically. The applicant must download key-package.json, attach it to the email, and send it. Admin then imports the received JSON file on the admin page.
+The WhatsApp recipient defaults to `6285718899160`. To change it, set `BANK_REVIEW_WHATSAPP` to an international number without `+` before starting Flask. The `.env.example` file is only an example and is not loaded automatically. Once the applicant grants access, they press **Kirim ke WhatsApp admin**, verify the recipient and JSON text, then press Send in WhatsApp. The admin copies only the JSON and pastes it into `/admin`. Setting ADMIN_EMAIL in `.env.example` does not change the login email of an admin already provisioned in the SQLite database.
 
 ## Account application workflow
 
 1. Applicant submits the existing registration form and required files.
-2. The app stores the existing customer-encrypted files, creates temporary review copies, and sets the application to pending key delivery. No account number is shown.
-3. Applicant downloads a package containing only the wrapped DEK and identifiers, then emails it to the bank reviewer.
-4. Admin imports the package, reviews documents, then approves or rejects with a reason.
-5. Approval activates the account and exposes the account number. Rejection keeps the account inactive.
-6. Temporary review copies and the wrapped DEK are removed after the decision. Existing customer file encryption remains unchanged.
+2. The app stores customer-encrypted files; the application waits for an admin request. No account number is shown.
+3. Admin requests access. Applicant accepts in their own session; their browser generates a DEK, encrypts review copies, and wraps the DEK for the admin.
+4. Applicant sends the RSA-wrapped-key JSON as text through WhatsApp after granting access.
+5. Admin pastes the JSON into the import form, reviews documents, then approves or rejects with a reason.
+6. Approval activates the account and exposes the account number. Rejection keeps the account inactive.
+7. Temporary review copies and the wrapped DEK are removed after the decision. Existing customer file encryption remains unchanged.
 
 For this class prototype, the account number is reserved internally at registration to preserve the existing SQLite schema, but it is not returned to the applicant before approval.
 
@@ -40,10 +41,14 @@ For this class prototype, the account number is reserved internally at registrat
 | POST | /api/login | Create bearer session and return role/application status. |
 | GET | /api/session | Return current session role and status. |
 | GET | /api/me/application | Applicant checks status and rejection reason. |
+| POST | /api/admin/applications/{id}/request-access | Admin requests document access from applicant. |
+| GET | /api/me/application/review-material | Applicant retrieves public key and document list. |
+| GET | /api/me/application/review-material/{kind} | Applicant retrieves one original for browser encryption. |
+| POST | /api/me/application/grant-access | Applicant uploads encrypted review copies and wrapped DEK. |
 | GET | /api/me/application/key-package | Download wrapped-key package. |
 | GET | /api/admin/applications | Admin queue. |
 | GET | /api/admin/applications/{id} | Admin application details. |
-| POST | /api/admin/applications/{id}/key-package/import | Validate applicant's emailed package. |
+| POST | /api/admin/applications/{id}/key-package/import | Validate pasted JSON key package from WhatsApp. |
 | GET | /api/admin/applications/{id}/documents/{kind} | Admin opens one review copy after import. |
 | POST | /api/admin/applications/{id}/decision | Approve or reject. |
 | GET | /api/me | Active customer's profile, account, and own documents. |

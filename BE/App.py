@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import secrets
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -21,7 +22,7 @@ import key_management
 BASE_DIR = Path(__file__).resolve().parent
 STORAGE_DIR = Path(os.environ.get("STORAGE_DIR", BASE_DIR / "storage"))
 LOOKUP_KEY = os.environ.get("LOOKUP_KEY", "dev-only-change-me").encode()
-BANK_REVIEW_EMAIL = os.environ.get("BANK_REVIEW_EMAIL", "").strip()
+BANK_REVIEW_WHATSAPP = os.environ.get("BANK_REVIEW_WHATSAPP", "6285718899160").strip()
 SESSION_HOURS = 24
 
 ALLOWED_FILES = {
@@ -206,8 +207,6 @@ def register():
     ).fetchone()
     if not reviewer:
         return err("Pendaftaran belum tersedia: admin bank belum diprovisikan", 503)
-    if not EMAIL_RE.fullmatch(BANK_REVIEW_EMAIL):
-        return err("Pendaftaran belum tersedia: email review bank belum dikonfigurasi", 503)
 
     email_h, nik_h = lookup_hash(d["email"].lower()), lookup_hash(d["nik"])
     if conn.execute("SELECT 1 FROM users WHERE email_lookup=? OR nik_lookup=?",
@@ -234,13 +233,9 @@ def register():
             (uid, "pending_key_delivery", ts, reviewer["id"]),
         )
         application_id = app_cursor.lastrowid
-        dek = key_management.new_dek()
-        wrapped_dek = key_management.wrap_dek(reviewer["public_key_pem"], dek)
 
         user_dir = STORAGE_DIR / str(uid)
         user_dir.mkdir(parents=True, exist_ok=True)
-        review_dir = STORAGE_DIR / "review" / str(application_id)
-        review_dir.mkdir(parents=True, exist_ok=True)
         for kind, (name, data) in uploads.items():
             path = user_dir / f"{secrets.token_hex(16)}.bin"
             path.write_bytes(hooks.protect(data, user_id=uid, purpose=kind))
@@ -252,23 +247,6 @@ def register():
                  str(path), len(data), hashlib.sha256(data).hexdigest(),
                  hooks.cipher_for(kind), ts),
             )
-            review_path = review_dir / f"{secrets.token_hex(16)}.bin"
-            review_path.write_bytes(key_management.encrypt_review_document(
-                dek, data, application_id=application_id, user_id=uid, kind=kind
-            ))
-            written.append(review_path)
-            conn.execute(
-                "INSERT INTO application_review_documents "
-                "(application_id,kind,original_name,mime,path,size,sha256,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (application_id, kind, name,
-                 mimetypes.guess_type(name)[0] or "application/octet-stream",
-                 str(review_path), len(data), hashlib.sha256(data).hexdigest(), ts),
-            )
-        conn.execute(
-            "UPDATE account_applications SET wrapped_dek=? WHERE id=?",
-            (wrapped_dek, application_id),
-        )
         audit_application(conn, application_id, uid, "application_submitted", "success")
         conn.commit()
     except Exception:
@@ -280,7 +258,7 @@ def register():
     return jsonify({
         "message": "Pendaftaran diterima dan menunggu pemeriksaan admin bank",
         "application_id": application_id,
-        "status": "pending_key_delivery",
+        "status": "pending_request",
     }), 201
 
 
@@ -299,14 +277,14 @@ def login():
                  (hashlib.sha256(token.encode()).hexdigest(), user["id"],
                   iso(now() + timedelta(hours=SESSION_HOURS))))
     application = conn.execute(
-        "SELECT status FROM account_applications WHERE user_id=?", (user["id"],)
+        "SELECT status,requested_at FROM account_applications WHERE user_id=?", (user["id"],)
     ).fetchone()
     conn.commit()
     return jsonify({
         "token": token,
         "expires_in_hours": SESSION_HOURS,
         "role": user["role"],
-        "application_status": application["status"] if application else "approved",
+        "application_status": ("pending_request" if application and application["status"] == "pending_key_delivery" and not application["requested_at"] else application["status"]) if application else "approved",
     })
 
 
@@ -314,11 +292,11 @@ def login():
 @require_auth
 def session_info():
     application = db.get_db().execute(
-        "SELECT status FROM account_applications WHERE user_id=?", (g.user_id,)
+        "SELECT status,requested_at FROM account_applications WHERE user_id=?", (g.user_id,)
     ).fetchone()
     return jsonify({
         "role": g.role,
-        "application_status": application["status"] if application else "approved",
+        "application_status": ("pending_request" if application and application["status"] == "pending_key_delivery" and not application["requested_at"] else application["status"]) if application else "approved",
     })
 
 
@@ -336,8 +314,8 @@ def logout():
 @require_role("customer")
 def my_application():
     row = db.get_db().execute(
-        "SELECT a.id,a.status,a.submitted_at,a.reviewed_at,a.decision_reason "
-        "FROM account_applications a WHERE a.user_id=?",
+        "SELECT a.id,a.status,a.requested_at,a.wrapped_dek,a.submitted_at,a.reviewed_at,a.decision_reason,u.profile "
+        "FROM account_applications a JOIN users u ON u.id=a.user_id WHERE a.user_id=?",
         (g.user_id,),
     ).fetchone()
     if not row:
@@ -347,16 +325,133 @@ def my_application():
         return jsonify({
             "status": "approved",
             "account_number": user["account_number"],
-            "review_email": BANK_REVIEW_EMAIL,
         })
     result = dict(row)
-    result["review_email"] = BANK_REVIEW_EMAIL
+    result.pop("wrapped_dek")
+    result.pop("profile")
+    profile = json.loads(hooks.unprotect(row["profile"], user_id=g.user_id, purpose="profile"))
+    result["applicant_name"] = profile["full_name"]
+    result["key_package_ready"] = bool(row["wrapped_dek"])
+    result["review_whatsapp"] = BANK_REVIEW_WHATSAPP if re.fullmatch(r"[1-9]\d{7,14}", BANK_REVIEW_WHATSAPP) else ""
+    if row["status"] == "pending_key_delivery" and not row["requested_at"]:
+        result["status"] = "pending_request"
     if row["status"] == "approved":
         user = db.get_db().execute(
             "SELECT account_number FROM users WHERE id=?", (g.user_id,)
         ).fetchone()
         result["account_number"] = user["account_number"]
     return jsonify(result)
+
+
+@app.post("/api/admin/applications/<int:application_id>/request-access")
+@require_auth
+@require_role("admin")
+def request_application_access(application_id):
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.status,a.requested_at FROM account_applications a "
+        "JOIN admin_keys k ON k.id=a.admin_key_id "
+        "WHERE a.id=? AND k.admin_id=? AND k.active=1",
+        (application_id, g.user_id),
+    ).fetchone()
+    if not row:
+        return err("Aplikasi tidak ditemukan", 404)
+    if row["status"] != "pending_key_delivery" or row["requested_at"]:
+        return err("Permintaan akses sudah dibuat atau aplikasi telah diproses", 409)
+    conn.execute("UPDATE account_applications SET requested_at=? WHERE id=?",
+                 (iso(now()), application_id))
+    audit_application(conn, application_id, g.user_id, "review_access_requested", "success")
+    conn.commit()
+    return jsonify({"status": "pending_key_delivery", "message": "Permintaan akses dikirim ke halaman applicant"})
+
+
+@app.get("/api/me/application/review-material")
+@require_auth
+@require_role("customer")
+def review_material():
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.id,a.status,a.requested_at,a.wrapped_dek,k.key_id,k.public_key_pem "
+        "FROM account_applications a JOIN admin_keys k ON k.id=a.admin_key_id "
+        "WHERE a.user_id=? AND k.active=1", (g.user_id,),
+    ).fetchone()
+    if not row or row["status"] != "pending_key_delivery" or not row["requested_at"] or row["wrapped_dek"]:
+        return err("Permintaan akses belum siap", 409)
+    docs = conn.execute("SELECT kind,original_name,mime,size FROM documents WHERE user_id=?",
+                        (g.user_id,)).fetchall()
+    return jsonify({"application_id": row["id"], "user_id": g.user_id,
+                    "key_id": row["key_id"], "public_key_pem": row["public_key_pem"].decode(),
+                    "documents": [dict(doc) for doc in docs]})
+
+
+@app.get("/api/me/application/review-material/<kind>")
+@require_auth
+@require_role("customer")
+def review_original(kind):
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.status,a.requested_at,a.wrapped_dek,d.path,d.sha256 "
+        "FROM account_applications a JOIN documents d ON d.user_id=a.user_id "
+        "WHERE a.user_id=? AND d.kind=?", (g.user_id, kind),
+    ).fetchone()
+    if not row or row["status"] != "pending_key_delivery" or not row["requested_at"] or row["wrapped_dek"]:
+        return err("Dokumen tidak tersedia untuk pembagian", 403)
+    data = hooks.unprotect(_stored_file(row["path"]).read_bytes(), user_id=g.user_id, purpose=kind)
+    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), row["sha256"]):
+        return err("Integritas dokumen gagal", 500)
+    return send_file(io.BytesIO(data), mimetype="application/octet-stream",
+                     as_attachment=True, download_name="review-original.bin")
+
+
+@app.post("/api/me/application/grant-access")
+@require_auth
+@require_role("customer")
+def grant_application_access():
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT id,status,requested_at,wrapped_dek FROM account_applications WHERE user_id=?",
+        (g.user_id,),
+    ).fetchone()
+    if not row or row["status"] != "pending_key_delivery" or not row["requested_at"] or row["wrapped_dek"]:
+        return err("Permintaan akses tidak tersedia atau sudah dipenuhi", 409)
+    import base64
+    try:
+        wrapped = base64.b64decode(request.form["wrapped_dek"], validate=True)
+    except (KeyError, ValueError):
+        return err("Kunci terbungkus tidak valid", 400)
+    if len(wrapped) != 384:
+        return err("Ukuran kunci terbungkus tidak valid", 400)
+    docs = conn.execute("SELECT kind,original_name,mime,size,sha256 FROM documents "
+                        "WHERE user_id=?", (g.user_id,)).fetchall()
+    if len(docs) != 3 or set(request.files) != {d["kind"] for d in docs}:
+        return err("Tiga salinan dokumen terenkripsi wajib dikirim", 400)
+    written = []
+    try:
+        review_dir = STORAGE_DIR / "review" / str(row["id"])
+        review_dir.mkdir(parents=True, exist_ok=True)
+        for doc in docs:
+            encrypted = request.files[doc["kind"]].read()
+            if not encrypted.startswith(key_management.REVIEW_MAGIC) or len(encrypted) < 33 or len(encrypted) > 60 * 1024 * 1024:
+                raise ValueError("Format salinan terenkripsi tidak valid")
+            review_path = review_dir / f"{secrets.token_hex(16)}.bin"
+            review_path.write_bytes(encrypted)
+            written.append(review_path)
+            conn.execute("INSERT INTO application_review_documents "
+                         "(application_id,kind,original_name,mime,path,size,sha256,created_at) "
+                         "VALUES (?,?,?,?,?,?,?,?)",
+                         (row["id"], doc["kind"], doc["original_name"], doc["mime"],
+                          str(review_path), doc["size"], doc["sha256"], iso(now())))
+        conn.execute("UPDATE account_applications SET wrapped_dek=? WHERE id=? AND wrapped_dek IS NULL",
+                     (wrapped, row["id"]))
+        audit_application(conn, row["id"], g.user_id, "review_access_granted", "success")
+        conn.commit()
+    except (ValueError, OSError, sqlite3.IntegrityError):
+        conn.rollback()
+        for path in written:
+            path.unlink(missing_ok=True)
+        return err("Gagal menyimpan salinan dokumen review", 400)
+    return jsonify({"status": "pending_key_delivery",
+                    "message": "Paket kunci siap dikirim ke WhatsApp admin."})
 
 
 @app.get("/api/me/application/key-package")
@@ -373,7 +468,7 @@ def download_my_key_package():
     if not row or row["status"] not in ("pending_key_delivery", "pending_review"):
         return err("Paket kunci tidak tersedia", 404)
     if not row["wrapped_dek"]:
-        return err("Paket kunci sudah tidak aktif", 410)
+        return err("Setujui permintaan admin dahulu untuk membuat paket kunci", 409)
     package = key_management.make_key_package(
         row["id"], row["key_id"], row["wrapped_dek"]
     )
@@ -392,7 +487,7 @@ def download_my_key_package():
 @require_role("admin")
 def admin_applications():
     rows = db.get_db().execute(
-        "SELECT a.id,a.user_id,a.status,a.submitted_at,u.profile "
+        "SELECT a.id,a.user_id,a.status,a.requested_at,a.submitted_at,u.profile "
         "FROM account_applications a JOIN users u ON u.id=a.user_id "
         "WHERE a.status IN ('pending_key_delivery','pending_review') "
         "ORDER BY a.submitted_at"
@@ -404,7 +499,7 @@ def admin_applications():
         ))
         applications.append({
             "id": row["id"],
-            "status": row["status"],
+            "status": "pending_request" if row["status"] == "pending_key_delivery" and not row["requested_at"] else row["status"],
             "submitted_at": row["submitted_at"],
             "full_name": profile.get("full_name", "Pemohon"),
             "email": profile.get("email", ""),
@@ -428,6 +523,8 @@ def admin_application_detail(application_id):
     profile = json.loads(hooks.unprotect(
         row["profile"], user_id=row["customer_id"], purpose="profile"
     ))
+    if row["status"] != "pending_review" or not row["package_imported_at"]:
+        profile = {"full_name": profile.get("full_name"), "email": profile.get("email")}
     docs = conn.execute(
         "SELECT kind,original_name,mime,size FROM application_review_documents "
         "WHERE application_id=? ORDER BY kind",
@@ -436,10 +533,12 @@ def admin_application_detail(application_id):
     return jsonify({
         "application": {
             "id": row["id"],
-            "status": row["status"],
+            "status": ("pending_request" if row["status"] == "pending_key_delivery"
+                       and not row["requested_at"] else row["status"]),
             "submitted_at": row["submitted_at"],
             "reviewed_at": row["reviewed_at"],
             "decision_reason": row["decision_reason"],
+            "requested_at": row["requested_at"],
         },
         "applicant": profile,
         "documents": [dict(doc) for doc in docs],
@@ -451,11 +550,14 @@ def admin_application_detail(application_id):
 @require_role("admin")
 def import_application_key_package(application_id):
     upload = request.files.get("package")
-    if not upload:
-        return err("File paket key-package.json wajib dipilih", 400)
+    body = request.get_json(silent=True) if request.is_json else None
+    text_package = body.get("package_text") if isinstance(body, dict) else None
+    if not upload and not isinstance(text_package, str):
+        return err("Tempel teks paket kunci dari WhatsApp atau pilih file JSON", 400)
     try:
         package = key_management.parse_key_package(
-            upload.stream.read(key_management.MAX_PACKAGE_BYTES + 1)
+            upload.stream.read(key_management.MAX_PACKAGE_BYTES + 1) if upload else
+            text_package.strip().encode("utf-8")
         )
     except key_management.KeyManagementError:
         return err("Format paket kunci tidak valid", 400)

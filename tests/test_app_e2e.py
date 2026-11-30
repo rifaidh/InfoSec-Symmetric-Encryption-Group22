@@ -27,6 +27,25 @@ def load_app(cipher, tmp):
     return importlib.import_module("App")
 
 
+def seed_reviewer(mod):
+    """Sediakan reviewer dummy agar pendaftaran masuk ke alur persetujuan."""
+    with mod.app.app_context():
+        conn = mod.db.get_db()
+        stamp = mod.iso(mod.now())
+        conn.execute(
+            "INSERT INTO users (email_lookup,nik_lookup,password_hash,profile,cipher,"
+            "account_number,consent_at,created_at,role) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("reviewer-email", "reviewer-nik", "unused", b"unused", "aes",
+             "880000000000", stamp, stamp, "admin"),
+        )
+        conn.execute(
+            "INSERT INTO admin_keys (admin_id,key_id,public_key_pem,"
+            "encrypted_private_key,created_at) VALUES (?,?,?,?,?)",
+            (1, "reviewer_dummy", b"dummy", b"dummy", stamp),
+        )
+        conn.commit()
+
+
 FORM = dict(full_name="Budi Santoso", nik="3578012345670001", email="budi@mail.com",
             phone="08123456789", date_of_birth="2000-05-01", address="Jl. Raya No. 1 Surabaya",
             password="rahasia123", consent_pdp="true")
@@ -35,7 +54,9 @@ FORM = dict(full_name="Budi Santoso", nik="3578012345670001", email="budi@mail.c
 class E2E(unittest.TestCase):
     def run_cipher(self, cipher):
         with tempfile.TemporaryDirectory() as tmp:
-            app = load_app(cipher, tmp).app
+            mod = load_app(cipher, tmp)
+            app = mod.app
+            seed_reviewer(mod)
             c = app.test_client()
             files = {"ktp": os.urandom(5000), "supporting_doc": os.urandom(30000),
                      "selfie_video": os.urandom(400000)}
@@ -45,6 +66,12 @@ class E2E(unittest.TestCase):
             self.assertEqual(r.status_code, 201, r.json)
             tok = c.post("/api/login", json={"email": "budi@mail.com", "password": "rahasia123"}).json["token"]
             h = {"Authorization": f"Bearer {tok}"}
+            self.assertEqual(c.get("/api/me/application", headers=h).json["status"], "pending_request")
+            self.assertEqual(c.get("/api/me", headers=h).status_code, 403)
+            with app.app_context():
+                conn = mod.db.get_db()
+                conn.execute("UPDATE account_applications SET status='approved' WHERE user_id=2")
+                conn.commit()
             me = c.get("/api/me", headers=h).json
             self.assertEqual(me["profile"]["nik"], FORM["nik"])
             for k, v in files.items():
@@ -53,7 +80,9 @@ class E2E(unittest.TestCase):
             # no token means 401
             self.assertEqual(c.get("/api/me").status_code, 401)
             # nothing readable in DB or storage
-            raw_db = sqlite3.connect(f"{tmp}/t.db").execute("SELECT profile FROM users").fetchone()[0]
+            conn = sqlite3.connect(f"{tmp}/t.db")
+            raw_db = conn.execute("SELECT profile FROM users WHERE role='customer'").fetchone()[0]
+            conn.close()
             self.assertNotIn(b"3578012345670001", raw_db)
             self.assertNotIn(b"Budi", raw_db)
             for p in Path(f"{tmp}/st").rglob("*.bin"):
@@ -70,6 +99,7 @@ class E2E(unittest.TestCase):
         import ciphers
         with tempfile.TemporaryDirectory() as tmp:
             mod = load_app(None, tmp)
+            seed_reviewer(mod)
             c = mod.app.test_client()
             files = {"ktp": (io.BytesIO(os.urandom(2000)), "k.jpg"),
                      "supporting_doc": (io.BytesIO(os.urandom(2000)), "s.pdf"),
@@ -82,8 +112,9 @@ class E2E(unittest.TestCase):
                 blob_id = Path(path).read_bytes()[2]
                 self.assertEqual(ciphers._BY_ID[blob_id].name, expected[kind], kind)
                 self.assertEqual(cipher, expected[kind], kind)
-            profile_blob, cipher = conn.execute("SELECT profile, cipher FROM users").fetchone()
+            profile_blob, cipher = conn.execute("SELECT profile, cipher FROM users WHERE role='customer'").fetchone()
             self.assertEqual((ciphers._BY_ID[profile_blob[2]].name, cipher), ("aes", "aes"))
+            conn.close()
 
     def test_layered(self): self.run_cipher("layered")
     def test_aes(self): self.run_cipher("aes")

@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS account_applications (
                             'pending_key_delivery', 'pending_review', 'approved', 'rejected'
                         )),
     submitted_at        TEXT NOT NULL,
+    requested_at        TEXT,
     reviewed_by         INTEGER REFERENCES users(id),
     reviewed_at         TEXT,
     decision_reason     TEXT,
@@ -117,4 +118,9 @@ def init_db(app):
             conn.execute(
                 "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'customer'"
             )
+        app_columns = {row["name"] for row in conn.execute("PRAGMA table_info(account_applications)")}
+        if "requested_at" not in app_columns:
+            conn.execute("ALTER TABLE account_applications ADD COLUMN requested_at TEXT")
+        conn.execute("UPDATE account_applications SET requested_at=submitted_at "
+                     "WHERE wrapped_dek IS NOT NULL AND requested_at IS NULL")
         conn.commit()

@@ -31,12 +31,17 @@
         <div class="detail-content hidden" id="detail-content">
           <div class="card-title"><div><p class="eyebrow">APPLICATION <span id="detail-id"></span></p><h2 id="detail-name"></h2></div><span class="status-pill" id="detail-status"></span></div>
           <div class="applicant-grid" id="applicant-grid"></div>
+          <section class="admin-subsection hidden" id="request-access-panel">
+            <h3>Minta akses dokumen</h3>
+            <p>Minta pemohon memberikan akses review. Pemohon akan membuat paket kunci setelah menyetujui permintaan.</p>
+            <button class="primary-button" id="request-review-access" type="button">Minta akses</button>
+          </section>
           <section class="admin-subsection" id="package-import-panel">
-            <h3>Paket kunci dari email</h3>
-            <p>Pilih file key-package.json yang diterima dari pemohon. Dokumen belum dapat dibuka sebelum paket cocok dengan aplikasi dan kunci admin.</p>
+              <h3>Paket kunci dari WhatsApp</h3>
+              <p>Salin seluruh teks JSON yang dikirim pemohon melalui WhatsApp. Dokumen baru dapat dibuka setelah paket cocok dengan aplikasi dan kunci admin.</p>
             <form class="package-import-form" id="package-import-form">
-              <label class="file-picker" for="key-package-file">Pilih file paket kunci</label>
-              <input id="key-package-file" name="package" type="file" accept=".json,application/json" required>
+                <label for="key-package-text">Teks paket kunci</label>
+                <textarea id="key-package-text" rows="7" required placeholder='{"format":"ruang-account-review-key",...}'></textarea>
               <button class="primary-button" type="submit">Impor paket</button>
             </form>
           </section>
