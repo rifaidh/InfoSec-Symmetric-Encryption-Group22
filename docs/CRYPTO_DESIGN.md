@@ -198,3 +198,15 @@ Answered: the TA said both readings of "each of the following ciphers" are fine 
 Still open:
 1. Is AES-GCM accepted as the mode of operation? Our basis: Stallings 12.7 presents GCM as an authenticated mode built on CTR.
 2. Should the key come from the user's password (like the lab tool), or is a server master key acceptable? "Only an authenticated user may get their own data back" can be read either way. See section 7.
+
+## 9. Assignment 2: account-application review keys
+
+New account applications wait for a bank admin decision. The existing customer copies continue to use Hooks and the current per-object key derivation. The admin review flow creates temporary encrypted copies so it can distribute an explicit symmetric DEK without changing how existing customer files work.
+
+- Generate one random 256-bit DEK per application. Encrypt each temporary review copy with AES-256-GCM and a fresh nonce. Bind application ID, customer ID, document kind, and package version as AAD.
+- Wrap the DEK with the provisioned bank reviewer RSA public key using RSA-OAEP-SHA256. Persist only the wrapped DEK; the applicant downloads a versioned package containing the wrapped key and safe identifiers.
+- The applicant emails that package to the bank admin. The admin imports it in the admin page. The backend checks the application, key ID, and fingerprint against the stored record before allowing document review.
+- On an authorized admin document request, the backend unwraps the DEK in memory, decrypts the temporary copy, verifies the GCM tag and plaintext SHA-256, and records the access. After approve/reject, the temporary review copy and wrapped DEK are deleted. Original customer files are unchanged.
+- The reviewer private key is encrypted at rest with a separate environment secret. The backend can unlock it, so this demonstrates key management but is not end-to-end encryption.
+
+Existing users remain active after the schema migration. The app reserves account numbers at submission to preserve the current SQLite NOT NULL constraint, but does not return or display the number until approval. Use only synthetic application data. The retention policy for rejected applicants' original KYC data must be decided before using real data.

@@ -4,6 +4,7 @@
   const TOKEN_KEY = "ruang_session_token";
   const authView = document.querySelector("#auth-view");
   const dashboardView = document.querySelector("#dashboard-view");
+  const applicationView = document.querySelector("#application-view");
   const loginPanel = document.querySelector("#login-panel");
   const registerPanel = document.querySelector("#register-panel");
   const loginForm = document.querySelector("#login-form");
@@ -63,6 +64,7 @@
   function showAuth(mode) {
     authView.classList.remove("hidden");
     dashboardView.classList.add("hidden");
+    applicationView.classList.add("hidden");
     document.querySelector("#top-navigation").classList.remove("hidden");
     document.querySelector("#register-cta").classList.remove("hidden");
     document.querySelector("#logout-button").classList.add("hidden");
@@ -213,6 +215,7 @@
 
   async function loadDashboard() {
     const { body } = await request("/api/me");
+    applicationView.classList.add("hidden");
     const profile = body.profile;
     document.querySelector("#customer-name").textContent = profile.full_name.split(" ")[0];
     document.querySelector("#profile-name").textContent = profile.full_name;
@@ -234,6 +237,80 @@
     document.querySelector("#logout-button").classList.remove("hidden");
   }
 
+  async function showApplication() {
+    const { body } = await request("/api/me/application");
+    authView.classList.add("hidden");
+    dashboardView.classList.add("hidden");
+    applicationView.classList.remove("hidden");
+    document.querySelector("#top-navigation").classList.add("hidden");
+    document.querySelector("#register-cta").classList.add("hidden");
+    document.querySelector("#logout-button").classList.remove("hidden");
+
+    const status = body.status;
+    const labels = {
+      pending_key_delivery: "Menunggu paket email",
+      pending_review: "Menunggu pemeriksaan admin",
+      approved: "Rekening disetujui",
+      rejected: "Pendaftaran ditolak",
+    };
+    const title = document.querySelector("#application-title");
+    const description = document.querySelector("#application-description");
+    const reason = document.querySelector("#application-reason");
+    const packagePanel = document.querySelector("#application-package");
+    document.querySelector("#application-status").textContent = labels[status] || "Status aplikasi";
+    reason.classList.add("hidden");
+    packagePanel.classList.add("hidden");
+
+    if (status === "pending_key_delivery") {
+      title.textContent = "Satu langkah lagi sebelum pemeriksaan.";
+      description.textContent = "Pendaftaran tersimpan. Kirim paket kunci terenkripsi melalui email ke pihak bank agar admin dapat memeriksa dokumenmu.";
+      packagePanel.classList.remove("hidden");
+      const emailAddress = body.review_email || "";
+      const mailLink = document.querySelector("#send-package-email");
+      mailLink.href = emailAddress
+        ? "mailto:" + encodeURI(emailAddress) +
+          "?subject=" + encodeURIComponent("Paket kunci aplikasi rekening " + body.id) +
+          "&body=" + encodeURIComponent("Halo Admin Bank,\n\nBerikut paket kunci untuk aplikasi rekening dengan ID " + body.id + ".\n\nTerima kasih.")
+        : "#";
+      mailLink.classList.toggle("disabled-link", !emailAddress);
+      mailLink.setAttribute("aria-disabled", String(!emailAddress));
+    } else if (status === "pending_review") {
+      title.textContent = "Dokumenmu sedang diperiksa.";
+      description.textContent = "Paket kunci sudah diterima sistem. Admin bank sedang meninjau dokumen. Nomor rekening akan ditampilkan setelah pendaftaran disetujui.";
+    } else if (status === "rejected") {
+      title.textContent = "Pendaftaran belum dapat disetujui.";
+      description.textContent = "Akun belum aktif. Hubungi bank jika kamu memerlukan penjelasan lebih lanjut.";
+      if (body.decision_reason) {
+        reason.textContent = "Alasan: " + body.decision_reason;
+        reason.classList.remove("hidden");
+      }
+    } else if (status === "approved") {
+      await loadDashboard();
+    }
+  }
+
+  async function downloadKeyPackage() {
+    const button = document.querySelector("#download-key-package");
+    button.disabled = true;
+    try {
+      const { response } = await request("/api/me/application/key-package");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "key-package.json";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("Paket kunci diunduh. Lampirkan file tersebut ke email bank.");
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   loginForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     setMessage(loginMessage);
@@ -251,7 +328,13 @@
       });
       sessionStorage.setItem(TOKEN_KEY, body.token);
       loginForm.reset();
-      await loadDashboard();
+      if (body.role === "admin") {
+        window.location.assign("/admin");
+      } else if (body.application_status !== "approved") {
+        await showApplication();
+      } else {
+        await loadDashboard();
+      }
     } catch (error) {
       setMessage(loginMessage, error.message);
     } finally {
@@ -283,7 +366,7 @@
       showAuth("login");
       loginForm.elements.email.value = registeredEmail;
       loginForm.elements.password.value = "";
-      setMessage(loginMessage, `${body.message}. Nomor rekening: ${body.account_number}`, "success");
+      setMessage(loginMessage, body.message + ". Masuk untuk melihat status dan mengirim paket kunci melalui email.", "success");
       loginPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
       if (Object.keys(error.fields || {}).length) {
@@ -346,7 +429,7 @@
       showToast("Nomor rekening tidak dapat disalin di browser ini.", true);
     }
   });
-  document.querySelector("#logout-button").addEventListener("click", async () => {
+  async function logout() {
     try {
       await request("/api/logout", { method: "POST" });
     } catch (error) {
@@ -360,10 +443,20 @@
     }
     clearSession();
     showToast("Kamu berhasil keluar.");
-  });
+  }
+  document.querySelector("#logout-button").addEventListener("click", logout);
+  document.querySelector("#application-logout").addEventListener("click", logout);
+  document.querySelector("#download-key-package").addEventListener("click", downloadKeyPackage);
 
   if (sessionStorage.getItem(TOKEN_KEY)) {
-    loadDashboard().catch((error) => {
+    request("/api/session").then(({ body }) => {
+      if (body.role === "admin") {
+        window.location.assign("/admin");
+      } else if (body.application_status !== "approved") {
+        return showApplication();
+      }
+      return loadDashboard();
+    }).catch((error) => {
       clearSession();
       if (error.status !== 401) setMessage(loginMessage, error.message);
     });

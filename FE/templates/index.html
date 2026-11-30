@@ -110,18 +110,18 @@
                     <label class="upload-card" for="supporting_doc"><span class="upload-symbol">DOC</span><span class="upload-description"><strong>Dokumen pendukung</strong><small>Slip gaji atau dokumen kantor · PDF, Word, Excel</small><span class="file-name" data-file-name="supporting_doc">Pilih dokumen</span></span><span class="upload-action">Pilih <span aria-hidden="true">＋</span></span><input id="supporting_doc" name="supporting_doc" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx" required></label>
                     <label class="upload-card" for="selfie_video"><span class="upload-symbol">VID</span><span class="upload-description"><strong>Video selfie</strong><small>MP4, WEBM, atau MOV</small><span class="file-name" data-file-name="selfie_video">Pilih video selfie</span></span><span class="upload-action">Pilih <span aria-hidden="true">＋</span></span><input id="selfie_video" name="selfie_video" type="file" accept=".mp4,.webm,.mov" required></label>
                   </div>
-                  <div class="upload-note"><span aria-hidden="true">i</span> Pastikan dokumen milikmu sendiri. Dokumen hanya dapat diakses setelah masuk.</div>
+                  <div class="upload-note"><span aria-hidden="true">i</span> Dokumen akan diperiksa admin bank sebelum rekening aktif.</div>
                 </div>
                 <div class="register-step hidden" data-step="3">
-                  <div class="security-intro"><div class="security-emblem" aria-hidden="true">✳</div><div><strong>Amankan akunmu</strong><p>Buat kata sandi dan setujui pemrosesan data untuk menyelesaikan pendaftaran.</p></div></div>
+                  <div class="security-intro"><div class="security-emblem" aria-hidden="true">✳</div><div><strong>Amankan akunmu</strong><p>Buat kata sandi dan setujui pemrosesan data untuk mengirim aplikasi pembukaan rekening.</p></div></div>
                   <label class="field-label" for="register-password">Kata sandi</label>
                   <div class="input-wrap"><span class="input-icon lock-icon" aria-hidden="true">⌑</span><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="Minimal 8 karakter" required><button class="password-toggle" type="button" data-toggle-password="register-password" aria-label="Tampilkan kata sandi">Lihat</button></div>
                   <div class="password-hint"><span class="hint-check">✓</span> Gunakan minimal 8 karakter yang tidak mudah ditebak.</div>
                   <label class="consent-card"><input id="consent_pdp" name="consent_pdp" type="checkbox" value="true" required><span class="custom-checkbox" aria-hidden="true"></span><span>Saya menyetujui pemrosesan data pribadi untuk keperluan pendaftaran dan layanan rekening, sesuai <a href="#privacy-note">pemberitahuan privasi</a>.</span></label>
-                  <div class="review-card"><span class="review-icon">✓</span><span>Periksa kembali data dan dokumen sebelum menyelesaikan pendaftaran.</span></div>
+                  <div class="review-card"><span class="review-icon">✓</span><span>Setelah dikirim, admin bank akan memeriksa aplikasi sebelum rekening diaktifkan.</span></div>
                 </div>
                 <div class="form-message" id="register-message" role="alert" aria-live="polite"></div>
-                <div class="register-actions"><button class="secondary-button hidden" id="back-button" type="button">← <span>Kembali</span></button><button class="primary-button" id="next-button" type="button"><span>Lanjutkan</span><span aria-hidden="true">→</span></button><button class="primary-button hidden" id="submit-register" type="submit"><span>Buat rekening</span><span aria-hidden="true">→</span></button></div>
+                <div class="register-actions"><button class="secondary-button hidden" id="back-button" type="button">← <span>Kembali</span></button><button class="primary-button" id="next-button" type="button"><span>Lanjutkan</span><span aria-hidden="true">→</span></button><button class="primary-button hidden" id="submit-register" type="submit"><span>Kirim aplikasi</span><span aria-hidden="true">→</span></button></div>
               </form>
               <p class="switch-copy register-switch">Sudah punya akun? <button class="inline-button" type="button" data-show-login>Masuk di sini</button></p>
             </section>
@@ -149,6 +149,26 @@
         </section>
       </section>
 
+      <section class="application-view hidden" id="application-view" aria-live="polite">
+        <div class="application-card">
+          <span class="panel-kicker">STATUS PEMBUKAAN REKENING</span>
+          <span class="application-status" id="application-status">Menunggu pemeriksaan</span>
+          <h1 id="application-title">Pendaftaranmu sedang diproses.</h1>
+          <p id="application-description"></p>
+          <p class="application-reason hidden" id="application-reason"></p>
+          <div class="application-package hidden" id="application-package">
+            <h2>Kirim paket kunci lewat email</h2>
+            <p>Unduh paket kunci terenkripsi, lalu lampirkan sendiri ke email bank. Paket tidak berisi dokumen atau kunci simetris dalam bentuk terbuka.</p>
+            <div class="application-actions">
+              <button class="primary-button" id="download-key-package" type="button">Unduh paket kunci</button>
+              <a class="secondary-button" id="send-package-email" href="#">Buka email</a>
+            </div>
+            <p class="field-hint">Pengiriman dilakukan manual. Pastikan file key-package.json terlampir sebelum mengirim email.</p>
+          </div>
+          <button class="text-button application-logout" id="application-logout" type="button">Keluar</button>
+        </div>
+      </section>
+
       <section class="dashboard hidden" id="dashboard-view">
         <div class="dashboard-heading">
           <div><span class="panel-kicker">RINGKASAN REKENING</span><h1>Halo, <span id="customer-name">Nasabah</span><span class="greeting-dot">.</span></h1><p>Ini ruang pribadimu. Senang kamu kembali.</p></div>
@@ -161,7 +181,7 @@
             <div class="account-card-bottom"><div><span class="card-caption">NOMOR REKENING</span><div class="account-number" id="account-number">—</div></div><button class="copy-button" id="copy-account" type="button" aria-label="Salin nomor rekening">▢</button></div>
             <div class="card-orbit orbit-a"></div><div class="card-orbit orbit-b"></div>
           </article>
-          <aside class="privacy-card"><div class="privacy-icon">✳</div><div><span class="panel-kicker">PRIVASI & KEAMANAN</span><h3>Data milikmu,<br>akses milikmu.</h3><p>Profil dan dokumen hanya ditampilkan setelah kamu masuk. Unduhan diverifikasi oleh layanan.</p><span class="demo-status"><span class="status-dot"></span> Mode proyek · enkripsi belum aktif</span></div></aside>
+          <aside class="privacy-card"><div class="privacy-icon">✳</div><div><span class="panel-kicker">PRIVASI & KEAMANAN</span><h3>Data milikmu,<br>akses terjaga.</h3><p>Profil dan dokumen disimpan terenkripsi. Data aplikasi ditampilkan kepada admin untuk proses review.</p><span class="demo-status"><span class="status-dot"></span> Data tersimpan terenkripsi</span></div></aside>
         </div>
         <section class="profile-section">
           <div class="section-heading"><div><span class="panel-kicker">INFORMASI NASABAH</span><h2>Profil pribadi</h2></div><span class="section-mark">01</span></div>

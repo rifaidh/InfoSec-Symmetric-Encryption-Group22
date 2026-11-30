@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf9f5">
+  <title>Review Aplikasi | Ruang</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
+</head>
+<body>
+  <header class="admin-topbar">
+    <a class="admin-brand" href="/"><span>R</span> ruang.</a>
+    <div class="admin-topbar-right"><span>Bank Review Admin</span><button id="admin-logout" type="button">Keluar</button></div>
+  </header>
+  <main class="admin-layout">
+    <section class="admin-heading">
+      <div><p class="eyebrow">REVIEW PEMBUKAAN REKENING</p><h1>Daftar aplikasi nasabah</h1><p>Impor paket kunci dari email sebelum membuka dokumen pemohon.</p></div>
+      <button class="secondary-button" id="refresh-applications" type="button">Muat ulang</button>
+    </section>
+    <div class="admin-message hidden" id="admin-message" role="alert"></div>
+    <div class="admin-grid">
+      <section class="admin-card">
+        <div class="card-title"><h2>Aplikasi menunggu</h2><span id="application-count">0</span></div>
+        <div class="application-list" id="application-list"><p class="empty-state">Memuat aplikasi...</p></div>
+      </section>
+      <section class="admin-card detail-card" id="application-detail">
+        <div class="detail-empty" id="detail-empty"><span class="detail-mark">R</span><h2>Pilih aplikasi</h2><p>Pilih pemohon di daftar untuk memeriksa data, mengimpor paket kunci, dan meninjau dokumen.</p></div>
+        <div class="detail-content hidden" id="detail-content">
+          <div class="card-title"><div><p class="eyebrow">APPLICATION <span id="detail-id"></span></p><h2 id="detail-name"></h2></div><span class="status-pill" id="detail-status"></span></div>
+          <div class="applicant-grid" id="applicant-grid"></div>
+          <section class="admin-subsection" id="package-import-panel">
+            <h3>Paket kunci dari email</h3>
+            <p>Pilih file key-package.json yang diterima dari pemohon. Dokumen belum dapat dibuka sebelum paket cocok dengan aplikasi dan kunci admin.</p>
+            <form class="package-import-form" id="package-import-form">
+              <label class="file-picker" for="key-package-file">Pilih file paket kunci</label>
+              <input id="key-package-file" name="package" type="file" accept=".json,application/json" required>
+              <button class="primary-button" type="submit">Impor paket</button>
+            </form>
+          </section>
+          <section class="admin-subsection hidden" id="documents-panel">
+            <h3>Dokumen untuk review</h3>
+            <div class="review-document-list" id="review-document-list"></div>
+          </section>
+          <section class="admin-subsection hidden" id="decision-panel">
+            <h3>Keputusan admin</h3>
+            <label for="rejection-reason">Alasan penolakan (wajib jika ditolak)</label>
+            <textarea id="rejection-reason" rows="3" maxlength="500" placeholder="Jelaskan alasan yang dapat disampaikan kepada pemohon"></textarea>
+            <div class="decision-actions">
+              <button class="primary-button" id="approve-application" type="button">Setujui rekening</button>
+              <button class="danger-button" id="reject-application" type="button">Tolak aplikasi</button>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
+    <p class="admin-footnote">Setiap pembukaan dokumen dan keputusan dicatat. Gunakan data dummy untuk demonstrasi.</p>
+  </main>
+  <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
+</body>
+</html>

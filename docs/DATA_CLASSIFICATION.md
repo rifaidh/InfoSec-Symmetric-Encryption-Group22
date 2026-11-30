@@ -71,3 +71,10 @@ Private means personal data (general or specific), passwords, and anything that 
 | Encrypted file | `hooks.protect(bytes, purpose="ktp" / "supporting_doc" / "selfie_video")` |
 | Hashed password | `generate_password_hash` |
 | Users cannot read each other's data | `user_id` and `purpose` are part of every stored item's tag |
+
+
+## Assignment 2 account-application review data
+
+New registrations remain pending until bank review. The app keeps the original customer-encrypted documents and creates temporary encrypted review copies for the admin. The review copies use a fresh per-application DEK with AES-256-GCM; the DEK is stored only after wrapping it to the bank reviewer RSA public key. The applicant emails the wrapped-key package to the reviewer, who imports it in the admin page. Neither package nor audit record contains a plaintext DEK or document.
+
+The reviewer private key is encrypted at rest using BANK_REVIEW_KEY_ENCRYPTION_KEY, a separate environment secret. The backend can unlock this key, so the prototype is not end-to-end encrypted. Temporary review copies and the wrapped DEK are removed after approve/reject. Original documents stay unchanged for approved customers. Rejected-application data retention remains a prototype limitation and must be decided before using real personal data.

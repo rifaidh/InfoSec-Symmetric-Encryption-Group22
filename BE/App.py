@@ -16,10 +16,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import ciphers
 import DB as db
 import Hooks as hooks
+import key_management
 
 BASE_DIR = Path(__file__).resolve().parent
 STORAGE_DIR = Path(os.environ.get("STORAGE_DIR", BASE_DIR / "storage"))
 LOOKUP_KEY = os.environ.get("LOOKUP_KEY", "dev-only-change-me").encode()
+BANK_REVIEW_EMAIL = os.environ.get("BANK_REVIEW_EMAIL", "").strip()
 SESSION_HOURS = 24
 
 ALLOWED_FILES = {
@@ -70,15 +72,53 @@ def require_auth(fn):
             return err("Token tidak ada", 401)
         token_hash = hashlib.sha256(header[7:].encode()).hexdigest()
         row = db.get_db().execute(
-            "SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?",
+            "SELECT s.user_id, u.role FROM sessions s "
+            "JOIN users u ON u.id=s.user_id "
+            "WHERE s.token_hash=? AND s.expires_at>?",
             (token_hash, iso(now())),
         ).fetchone()
         if not row:
             return err("Sesi tidak valid atau sudah habis", 401)
-        g.user_id, g.token_hash = row["user_id"], token_hash
+        g.user_id, g.role, g.token_hash = row["user_id"], row["role"], token_hash
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def require_role(role):
+    def decorator(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if getattr(g, "role", None) != role:
+                return err("Akses tidak diizinkan", 403)
+            return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def require_active_customer(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if getattr(g, "role", None) != "customer":
+            return err("Endpoint ini hanya untuk nasabah aktif", 403)
+        row = db.get_db().execute(
+            "SELECT status FROM account_applications WHERE user_id=?",
+            (g.user_id,),
+        ).fetchone()
+        if row and row["status"] != "approved":
+            return err("Akun belum aktif", 403, application_status=row["status"])
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def audit_application(conn, application_id, actor_id, action, outcome,
+                      document_kind=None, detail=None):
+    conn.execute(
+        "INSERT INTO application_audit "
+        "(application_id,actor_id,action,document_kind,outcome,created_at,detail) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (application_id, actor_id, action, document_kind, outcome, iso(now()), detail),
+    )
 
 
 def validate_registration(form, files):
@@ -142,6 +182,11 @@ def index():
     return render_template("index.html")
 
 
+@app.get("/admin")
+def admin_page():
+    return render_template("admin.html")
+
+
 @app.get("/api/health")
 def health():
     return jsonify({"status": "ok"})
@@ -155,6 +200,15 @@ def register():
         return err("Validasi gagal", 422, fields=errors)
 
     conn = db.get_db()
+    reviewer = conn.execute(
+        "SELECT id, key_id, public_key_pem FROM admin_keys "
+        "WHERE active=1 ORDER BY id LIMIT 1"
+    ).fetchone()
+    if not reviewer:
+        return err("Pendaftaran belum tersedia: admin bank belum diprovisikan", 503)
+    if not EMAIL_RE.fullmatch(BANK_REVIEW_EMAIL):
+        return err("Pendaftaran belum tersedia: email review bank belum dikonfigurasi", 503)
+
     email_h, nik_h = lookup_hash(d["email"].lower()), lookup_hash(d["nik"])
     if conn.execute("SELECT 1 FROM users WHERE email_lookup=? OR nik_lookup=?",
                     (email_h, nik_h)).fetchone():
@@ -165,17 +219,28 @@ def register():
         ts = iso(now())
         cur = conn.execute(
             "INSERT INTO users (email_lookup, nik_lookup, password_hash, profile, cipher,"
-            " account_number, consent_at, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            " account_number, consent_at, created_at, role) VALUES (?,?,?,?,?,?,?,?,?)",
             (email_h, nik_h, generate_password_hash(password), b"", hooks.cipher_for("profile"),
-             new_account_number(conn), ts, ts),
+             new_account_number(conn), ts, ts, "customer"),
         )
         uid = cur.lastrowid
         profile = json.dumps({**d, "email": d["email"].lower()}).encode()
         conn.execute("UPDATE users SET profile=? WHERE id=?",
                      (hooks.protect(profile, user_id=uid, purpose="profile"), uid))
 
+        app_cursor = conn.execute(
+            "INSERT INTO account_applications "
+            "(user_id,status,submitted_at,admin_key_id) VALUES (?,?,?,?)",
+            (uid, "pending_key_delivery", ts, reviewer["id"]),
+        )
+        application_id = app_cursor.lastrowid
+        dek = key_management.new_dek()
+        wrapped_dek = key_management.wrap_dek(reviewer["public_key_pem"], dek)
+
         user_dir = STORAGE_DIR / str(uid)
         user_dir.mkdir(parents=True, exist_ok=True)
+        review_dir = STORAGE_DIR / "review" / str(application_id)
+        review_dir.mkdir(parents=True, exist_ok=True)
         for kind, (name, data) in uploads.items():
             path = user_dir / f"{secrets.token_hex(16)}.bin"
             path.write_bytes(hooks.protect(data, user_id=uid, purpose=kind))
@@ -187,6 +252,24 @@ def register():
                  str(path), len(data), hashlib.sha256(data).hexdigest(),
                  hooks.cipher_for(kind), ts),
             )
+            review_path = review_dir / f"{secrets.token_hex(16)}.bin"
+            review_path.write_bytes(key_management.encrypt_review_document(
+                dek, data, application_id=application_id, user_id=uid, kind=kind
+            ))
+            written.append(review_path)
+            conn.execute(
+                "INSERT INTO application_review_documents "
+                "(application_id,kind,original_name,mime,path,size,sha256,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (application_id, kind, name,
+                 mimetypes.guess_type(name)[0] or "application/octet-stream",
+                 str(review_path), len(data), hashlib.sha256(data).hexdigest(), ts),
+            )
+        conn.execute(
+            "UPDATE account_applications SET wrapped_dek=? WHERE id=?",
+            (wrapped_dek, application_id),
+        )
+        audit_application(conn, application_id, uid, "application_submitted", "success")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -194,9 +277,11 @@ def register():
             p.unlink(missing_ok=True)
         raise
 
-    account = conn.execute("SELECT account_number FROM users WHERE id=?", (uid,)).fetchone()
-    return jsonify({"message": "Pendaftaran berhasil",
-                    "account_number": account["account_number"]}), 201
+    return jsonify({
+        "message": "Pendaftaran diterima dan menunggu pemeriksaan admin bank",
+        "application_id": application_id,
+        "status": "pending_key_delivery",
+    }), 201
 
 
 @app.post("/api/login")
@@ -204,7 +289,7 @@ def login():
     body = request.get_json(silent=True) or {}
     email, password = str(body.get("email", "")).lower(), str(body.get("password", ""))
     conn = db.get_db()
-    user = conn.execute("SELECT id, password_hash FROM users WHERE email_lookup=?",
+    user = conn.execute("SELECT id, password_hash, role FROM users WHERE email_lookup=?",
                         (lookup_hash(email),)).fetchone()
     if not user or not check_password_hash(user["password_hash"], password):
         return err("Email atau password salah", 401)
@@ -213,8 +298,28 @@ def login():
     conn.execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)",
                  (hashlib.sha256(token.encode()).hexdigest(), user["id"],
                   iso(now() + timedelta(hours=SESSION_HOURS))))
+    application = conn.execute(
+        "SELECT status FROM account_applications WHERE user_id=?", (user["id"],)
+    ).fetchone()
     conn.commit()
-    return jsonify({"token": token, "expires_in_hours": SESSION_HOURS})
+    return jsonify({
+        "token": token,
+        "expires_in_hours": SESSION_HOURS,
+        "role": user["role"],
+        "application_status": application["status"] if application else "approved",
+    })
+
+
+@app.get("/api/session")
+@require_auth
+def session_info():
+    application = db.get_db().execute(
+        "SELECT status FROM account_applications WHERE user_id=?", (g.user_id,)
+    ).fetchone()
+    return jsonify({
+        "role": g.role,
+        "application_status": application["status"] if application else "approved",
+    })
 
 
 @app.post("/api/logout")
@@ -226,8 +331,288 @@ def logout():
     return jsonify({"message": "Logout berhasil"})
 
 
+@app.get("/api/me/application")
+@require_auth
+@require_role("customer")
+def my_application():
+    row = db.get_db().execute(
+        "SELECT a.id,a.status,a.submitted_at,a.reviewed_at,a.decision_reason "
+        "FROM account_applications a WHERE a.user_id=?",
+        (g.user_id,),
+    ).fetchone()
+    if not row:
+        user = db.get_db().execute(
+            "SELECT account_number FROM users WHERE id=?", (g.user_id,)
+        ).fetchone()
+        return jsonify({
+            "status": "approved",
+            "account_number": user["account_number"],
+            "review_email": BANK_REVIEW_EMAIL,
+        })
+    result = dict(row)
+    result["review_email"] = BANK_REVIEW_EMAIL
+    if row["status"] == "approved":
+        user = db.get_db().execute(
+            "SELECT account_number FROM users WHERE id=?", (g.user_id,)
+        ).fetchone()
+        result["account_number"] = user["account_number"]
+    return jsonify(result)
+
+
+@app.get("/api/me/application/key-package")
+@require_auth
+@require_role("customer")
+def download_my_key_package():
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.id,a.status,a.wrapped_dek,k.key_id "
+        "FROM account_applications a JOIN admin_keys k ON k.id=a.admin_key_id "
+        "WHERE a.user_id=?",
+        (g.user_id,),
+    ).fetchone()
+    if not row or row["status"] not in ("pending_key_delivery", "pending_review"):
+        return err("Paket kunci tidak tersedia", 404)
+    if not row["wrapped_dek"]:
+        return err("Paket kunci sudah tidak aktif", 410)
+    package = key_management.make_key_package(
+        row["id"], row["key_id"], row["wrapped_dek"]
+    )
+    audit_application(conn, row["id"], g.user_id, "key_package_exported", "success")
+    conn.commit()
+    return send_file(
+        io.BytesIO(package),
+        mimetype="application/json",
+        as_attachment=True,
+        download_name=f"ruang-application-{row['id']}-key-package.json",
+    )
+
+
+@app.get("/api/admin/applications")
+@require_auth
+@require_role("admin")
+def admin_applications():
+    rows = db.get_db().execute(
+        "SELECT a.id,a.user_id,a.status,a.submitted_at,u.profile "
+        "FROM account_applications a JOIN users u ON u.id=a.user_id "
+        "WHERE a.status IN ('pending_key_delivery','pending_review') "
+        "ORDER BY a.submitted_at"
+    ).fetchall()
+    applications = []
+    for row in rows:
+        profile = json.loads(hooks.unprotect(
+            row["profile"], user_id=row["user_id"], purpose="profile"
+        ))
+        applications.append({
+            "id": row["id"],
+            "status": row["status"],
+            "submitted_at": row["submitted_at"],
+            "full_name": profile.get("full_name", "Pemohon"),
+            "email": profile.get("email", ""),
+        })
+    return jsonify({"applications": applications})
+
+
+@app.get("/api/admin/applications/<int:application_id>")
+@require_auth
+@require_role("admin")
+def admin_application_detail(application_id):
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.*,u.id AS customer_id,u.profile "
+        "FROM account_applications a JOIN users u ON u.id=a.user_id "
+        "WHERE a.id=?",
+        (application_id,),
+    ).fetchone()
+    if not row:
+        return err("Aplikasi tidak ditemukan", 404)
+    profile = json.loads(hooks.unprotect(
+        row["profile"], user_id=row["customer_id"], purpose="profile"
+    ))
+    docs = conn.execute(
+        "SELECT kind,original_name,mime,size FROM application_review_documents "
+        "WHERE application_id=? ORDER BY kind",
+        (application_id,),
+    ).fetchall()
+    return jsonify({
+        "application": {
+            "id": row["id"],
+            "status": row["status"],
+            "submitted_at": row["submitted_at"],
+            "reviewed_at": row["reviewed_at"],
+            "decision_reason": row["decision_reason"],
+        },
+        "applicant": profile,
+        "documents": [dict(doc) for doc in docs],
+    })
+
+
+@app.post("/api/admin/applications/<int:application_id>/key-package/import")
+@require_auth
+@require_role("admin")
+def import_application_key_package(application_id):
+    upload = request.files.get("package")
+    if not upload:
+        return err("File paket key-package.json wajib dipilih", 400)
+    try:
+        package = key_management.parse_key_package(
+            upload.stream.read(key_management.MAX_PACKAGE_BYTES + 1)
+        )
+    except key_management.KeyManagementError:
+        return err("Format paket kunci tidak valid", 400)
+    if package["application_id"] != application_id:
+        return err("Paket tidak cocok dengan aplikasi yang dipilih", 400)
+
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.status,a.wrapped_dek,a.admin_key_id,k.key_id "
+        "FROM account_applications a JOIN admin_keys k ON k.id=a.admin_key_id "
+        "WHERE a.id=? AND k.admin_id=? AND k.active=1",
+        (application_id, g.user_id),
+    ).fetchone()
+    if not row:
+        return err("Aplikasi atau kunci reviewer tidak ditemukan", 404)
+    if row["status"] != "pending_key_delivery":
+        return err("Aplikasi tidak menunggu paket kunci", 409)
+    if package["key_id"] != row["key_id"] or not hmac.compare_digest(
+        package["wrapped_dek"], row["wrapped_dek"] or b""
+    ):
+        audit_application(conn, application_id, g.user_id,
+                          "key_package_imported", "rejected")
+        conn.commit()
+        return err("Paket tidak sesuai dengan kunci reviewer atau aplikasi", 400)
+
+    stamp = iso(now())
+    conn.execute(
+        "UPDATE account_applications SET status='pending_review',package_imported_at=? "
+        "WHERE id=? AND status='pending_key_delivery'",
+        (stamp, application_id),
+    )
+    audit_application(conn, application_id, g.user_id,
+                      "key_package_imported", "success")
+    conn.commit()
+    return jsonify({"message": "Paket valid; aplikasi siap ditinjau",
+                    "status": "pending_review"})
+
+
+def _stored_file(path_value):
+    path = Path(path_value).resolve()
+    root = STORAGE_DIR.resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("Stored file path is outside configured storage")
+    return path
+
+
+@app.get("/api/admin/applications/<int:application_id>/documents/<kind>")
+@require_auth
+@require_role("admin")
+def admin_review_document(application_id, kind):
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.status,a.user_id,a.admin_key_id,a.wrapped_dek,a.package_imported_at,"
+        "k.admin_id,k.key_id,k.encrypted_private_key,k.active,"
+        "d.original_name,d.mime,d.path,d.sha256 "
+        "FROM account_applications a "
+        "JOIN admin_keys k ON k.id=a.admin_key_id "
+        "JOIN application_review_documents d ON d.application_id=a.id "
+        "WHERE a.id=? AND d.kind=?",
+        (application_id, kind),
+    ).fetchone()
+    if not row:
+        return err("Dokumen aplikasi tidak ditemukan", 404)
+    if row["admin_id"] != g.user_id or not row["active"]:
+        return err("Akses tidak diizinkan", 403)
+    if row["status"] != "pending_review" or not row["package_imported_at"]:
+        return err("Dokumen belum dapat ditinjau", 403)
+    try:
+        private_key = key_management.load_admin_private_key(
+            row["encrypted_private_key"], g.user_id, row["key_id"]
+        )
+        dek = key_management.unwrap_dek(private_key, row["wrapped_dek"])
+        ciphertext = _stored_file(row["path"]).read_bytes()
+        plaintext = key_management.decrypt_review_document(
+            dek, ciphertext, application_id=application_id,
+            user_id=row["user_id"], kind=kind
+        )
+    except (OSError, ValueError, key_management.KeyManagementError):
+        audit_application(conn, application_id, g.user_id,
+                          "review_document_opened", "failed", kind)
+        conn.commit()
+        return err("Dokumen gagal dibuka atau integritasnya tidak valid", 500)
+    if not hmac.compare_digest(hashlib.sha256(plaintext).hexdigest(), row["sha256"]):
+        audit_application(conn, application_id, g.user_id,
+                          "review_document_opened", "failed", kind)
+        conn.commit()
+        return err("Integritas dokumen gagal diverifikasi", 500)
+    audit_application(conn, application_id, g.user_id,
+                      "review_document_opened", "success", kind)
+    conn.commit()
+    return send_file(
+        io.BytesIO(plaintext),
+        mimetype=row["mime"],
+        as_attachment=True,
+        download_name=row["original_name"],
+    )
+
+
+@app.post("/api/admin/applications/<int:application_id>/decision")
+@require_auth
+@require_role("admin")
+def decide_application(application_id):
+    body = request.get_json(silent=True) or {}
+    decision = body.get("decision")
+    reason = str(body.get("reason", "")).strip()
+    if decision not in ("approve", "reject"):
+        return err("Keputusan harus approve atau reject", 422)
+    if decision == "reject" and not reason:
+        return err("Alasan penolakan wajib diisi", 422)
+    if len(reason) > 500:
+        return err("Alasan maksimal 500 karakter", 422)
+
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.id,a.status,a.package_imported_at "
+        "FROM account_applications a JOIN admin_keys k ON k.id=a.admin_key_id "
+        "WHERE a.id=? AND k.admin_id=?",
+        (application_id, g.user_id),
+    ).fetchone()
+    if not row:
+        return err("Aplikasi tidak ditemukan", 404)
+    if row["status"] != "pending_review" or not row["package_imported_at"]:
+        return err("Aplikasi belum siap diputuskan", 409)
+
+    files = conn.execute(
+        "SELECT path FROM application_review_documents WHERE application_id=?",
+        (application_id,),
+    ).fetchall()
+    status = "approved" if decision == "approve" else "rejected"
+    conn.execute(
+        "UPDATE account_applications SET status=?,reviewed_by=?,reviewed_at=?,"
+        "decision_reason=?,wrapped_dek=NULL,package_imported_at=NULL WHERE id=?",
+        (status, g.user_id, iso(now()), reason if decision == "reject" else None,
+         application_id),
+    )
+    conn.execute(
+        "DELETE FROM application_review_documents WHERE application_id=?",
+        (application_id,),
+    )
+    audit_application(conn, application_id, g.user_id,
+                      f"application_{decision}d", "success",
+                      detail=reason[:500] if decision == "reject" else None)
+    conn.commit()
+    for item in files:
+        try:
+            _stored_file(item["path"]).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            app.logger.exception("Could not remove temporary review file")
+    return jsonify({
+        "message": "Aplikasi disetujui" if decision == "approve" else "Aplikasi ditolak",
+        "status": status,
+    })
+
+
 @app.get("/api/me")
 @require_auth
+@require_active_customer
 def me():
     conn = db.get_db()
     u = conn.execute("SELECT * FROM users WHERE id=?", (g.user_id,)).fetchone()
@@ -244,6 +629,7 @@ def me():
 
 @app.get("/api/me/documents/<kind>")
 @require_auth
+@require_active_customer
 def download_document(kind):
     # Query selalu dibatasi user_id dari sesi: user hanya bisa mengambil file miliknya.
     row = db.get_db().execute("SELECT * FROM documents WHERE user_id=? AND kind=?",
