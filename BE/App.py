@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
+from dotenv import load_dotenv
 from flask import Flask, g, jsonify, render_template, request, send_file
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -18,8 +19,10 @@ import ciphers
 import DB as db
 import Hooks as hooks
 import key_management
+import pdf_signing
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR.parent / ".env")
 STORAGE_DIR = Path(os.environ.get("STORAGE_DIR", BASE_DIR / "storage"))
 LOOKUP_KEY = os.environ.get("LOOKUP_KEY", "dev-only-change-me").encode()
 BANK_REVIEW_WHATSAPP = os.environ.get("BANK_REVIEW_WHATSAPP", "6285718899160").strip()
@@ -122,6 +125,39 @@ def audit_application(conn, application_id, actor_id, action, outcome,
     )
 
 
+def audit_customer_security(conn, user_id, action, outcome, document_kind=None,
+                            detail=None):
+    application = conn.execute(
+        "SELECT id FROM account_applications WHERE user_id=?", (user_id,)
+    ).fetchone()
+    audit_application(
+        conn, application["id"] if application else None, user_id, action,
+        outcome, document_kind, detail[:500] if detail else None,
+    )
+
+
+def active_user_signing_key(conn, user_id):
+    return conn.execute(
+        "SELECT * FROM user_keys WHERE user_id=? AND active=1 ORDER BY id DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+
+
+def public_signing_key_info(row):
+    metadata = pdf_signing.certificate_metadata(row["certificate_pem"])
+    return {
+        "has_key": True,
+        "key_id": row["key_id"],
+        "algorithm": row["algorithm"],
+        "created_at": row["created_at"],
+        "subject": metadata["subject"],
+        "expires_at": metadata["expires_at"],
+        "fingerprint_sha256": metadata["fingerprint_sha256"],
+        "public_key_pem": row["public_key_pem"].decode("ascii"),
+        "certificate_pem": row["certificate_pem"].decode("ascii"),
+    }
+
+
 def validate_registration(form, files):
     e = {}
     d = {k: form.get(k, "").strip() for k in
@@ -151,6 +187,8 @@ def validate_registration(form, files):
         e["password"] = "Minimal 8 karakter"
     if form.get("consent_pdp", "").lower() not in ("true", "1", "on", "yes"):
         e["consent_pdp"] = "Persetujuan pemrosesan data pribadi wajib"
+    if form.get("consent_signature", "").lower() not in ("true", "1", "on", "yes"):
+        e["consent_signature"] = "Persetujuan tanda tangan digital wajib"
 
     uploads = {}
     for kind, exts in ALLOWED_FILES.items():
@@ -229,36 +267,85 @@ def register():
 
         app_cursor = conn.execute(
             "INSERT INTO account_applications "
-            "(user_id,status,submitted_at,admin_key_id) VALUES (?,?,?,?)",
-            (uid, "pending_key_delivery", ts, reviewer["id"]),
+            "(user_id,status,submitted_at,signature_consent_at,admin_key_id) "
+            "VALUES (?,?,?,?,?)",
+            (uid, "pending_key_delivery", ts, ts, reviewer["id"]),
         )
         application_id = app_cursor.lastrowid
 
+        key_id, public_pem, certificate_pem, encrypted_private_key = (
+            pdf_signing.generate_user_keypair(
+                uid, d["full_name"], d["email"].lower()
+            )
+        )
+        conn.execute(
+            "INSERT INTO user_keys "
+            "(user_id,key_id,public_key_pem,certificate_pem,encrypted_private_key,"
+            "algorithm,created_at) VALUES (?,?,?,?,?,?,?)",
+            (uid, key_id, public_pem, certificate_pem, encrypted_private_key,
+             pdf_signing.ALGORITHM, ts),
+        )
+        private_key = pdf_signing.load_user_private_key(
+            encrypted_private_key, uid, key_id
+        )
+
         user_dir = STORAGE_DIR / str(uid)
         user_dir.mkdir(parents=True, exist_ok=True)
+        signed_documents = []
         for kind, (name, data) in uploads.items():
+            if kind in ("ktp", "supporting_doc") and Path(name).suffix.lower() == ".pdf":
+                data = pdf_signing.sign_pdf(data, private_key, certificate_pem)
+                uploads[kind] = (name, data)
+                signed_documents.append(kind)
             path = user_dir / f"{secrets.token_hex(16)}.bin"
             path.write_bytes(hooks.protect(data, user_id=uid, purpose=kind))
             written.append(path)
             conn.execute(
                 "INSERT INTO documents (user_id, kind, original_name, mime, path, size,"
-                " sha256, cipher, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                " sha256, cipher, signature_status, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (uid, kind, name, mimetypes.guess_type(name)[0] or "application/octet-stream",
                  str(path), len(data), hashlib.sha256(data).hexdigest(),
-                 hooks.cipher_for(kind), ts),
+                 hooks.cipher_for(kind),
+                 "signed" if kind in signed_documents else "not_signed", ts),
+            )
+        audit_application(
+            conn, application_id, uid, "signing_key_generated", "success",
+            detail="during_registration",
+        )
+        for kind in signed_documents:
+            audit_application(
+                conn, application_id, uid, "document_signed", "success", kind,
+                detail="during_registration",
             )
         audit_application(conn, application_id, uid, "application_submitted", "success")
         conn.commit()
+    except pdf_signing.PDFSigningError as exc:
+        conn.rollback()
+        for path in written:
+            path.unlink(missing_ok=True)
+        status = 503 if isinstance(exc, pdf_signing.SigningConfigurationError) else 422
+        return err(str(exc), status)
     except Exception:
         conn.rollback()
         for p in written:
             p.unlink(missing_ok=True)
         raise
 
+    signing_summary = (
+        f"{len(signed_documents)} dokumen PDF ditandatangani."
+        if signed_documents
+        else "Tidak ada file PDF yang dapat ditandatangani; file non-PDF tidak ditandatangani."
+    )
     return jsonify({
-        "message": "Pendaftaran diterima dan menunggu pemeriksaan admin bank",
+        "message": (
+            "Pendaftaran diterima. Key pair tanda tangan dibuat otomatis. "
+            + signing_summary
+        ),
         "application_id": application_id,
         "status": "pending_request",
+        "signing_key_created": True,
+        "signed_documents": signed_documents,
     }), 201
 
 
@@ -313,24 +400,32 @@ def logout():
 @require_auth
 @require_role("customer")
 def my_application():
-    row = db.get_db().execute(
+    conn = db.get_db()
+    row = conn.execute(
         "SELECT a.id,a.status,a.requested_at,a.wrapped_dek,a.submitted_at,a.reviewed_at,a.decision_reason,u.profile "
         "FROM account_applications a JOIN users u ON u.id=a.user_id WHERE a.user_id=?",
         (g.user_id,),
     ).fetchone()
+    documents = conn.execute(
+        "SELECT kind,original_name,mime,size,signature_status "
+        "FROM documents WHERE user_id=? ORDER BY kind",
+        (g.user_id,),
+    ).fetchall()
     if not row:
-        user = db.get_db().execute(
+        user = conn.execute(
             "SELECT account_number FROM users WHERE id=?", (g.user_id,)
         ).fetchone()
         return jsonify({
             "status": "approved",
             "account_number": user["account_number"],
+            "documents": [dict(doc) for doc in documents],
         })
     result = dict(row)
     result.pop("wrapped_dek")
     result.pop("profile")
     profile = json.loads(hooks.unprotect(row["profile"], user_id=g.user_id, purpose="profile"))
     result["applicant_name"] = profile["full_name"]
+    result["documents"] = [dict(doc) for doc in documents]
     result["key_package_ready"] = bool(row["wrapped_dek"])
     result["review_whatsapp"] = BANK_REVIEW_WHATSAPP if re.fullmatch(r"[1-9]\d{7,14}", BANK_REVIEW_WHATSAPP) else ""
     if row["status"] == "pending_key_delivery" and not row["requested_at"]:
@@ -719,7 +814,7 @@ def me():
     conn = db.get_db()
     u = conn.execute("SELECT * FROM users WHERE id=?", (g.user_id,)).fetchone()
     profile = json.loads(hooks.unprotect(u["profile"], user_id=u["id"], purpose="profile"))
-    docs = conn.execute("SELECT kind, original_name, mime, size, created_at "
+    docs = conn.execute("SELECT kind, original_name, mime, size, signature_status, created_at "
                         "FROM documents WHERE user_id=?", (g.user_id,)).fetchall()
     return jsonify({
         "profile": profile,
@@ -731,7 +826,7 @@ def me():
 
 @app.get("/api/me/documents/<kind>")
 @require_auth
-@require_active_customer
+@require_role("customer")
 def download_document(kind):
     # Query selalu dibatasi user_id dari sesi: user hanya bisa mengambil file miliknya.
     row = db.get_db().execute("SELECT * FROM documents WHERE user_id=? AND kind=?",
@@ -743,6 +838,240 @@ def download_document(kind):
         return err("Integritas file gagal diverifikasi", 500)
     return send_file(io.BytesIO(data), mimetype=row["mime"],
                      as_attachment=True, download_name=row["original_name"])
+
+
+@app.get("/api/me/keys")
+@require_auth
+@require_role("customer")
+def my_signing_key():
+    row = active_user_signing_key(db.get_db(), g.user_id)
+    if not row:
+        return jsonify({"has_key": False})
+    return jsonify(public_signing_key_info(row))
+
+
+@app.post("/api/me/keys/generate")
+@require_auth
+@require_role("customer")
+def generate_my_signing_key():
+    conn = db.get_db()
+    existing = active_user_signing_key(conn, g.user_id)
+    if existing:
+        return jsonify(public_signing_key_info(existing))
+
+    user = conn.execute(
+        "SELECT profile FROM users WHERE id=?", (g.user_id,)
+    ).fetchone()
+    profile = json.loads(
+        hooks.unprotect(user["profile"], user_id=g.user_id, purpose="profile")
+    )
+    try:
+        key_id, public_pem, certificate_pem, encrypted_private_key = (
+            pdf_signing.generate_user_keypair(
+                g.user_id, profile["full_name"], profile["email"]
+            )
+        )
+    except pdf_signing.PDFSigningError as exc:
+        return err(str(exc), 503)
+
+    stamp = iso(now())
+    try:
+        cursor = conn.execute(
+            "INSERT INTO user_keys "
+            "(user_id,key_id,public_key_pem,certificate_pem,encrypted_private_key,"
+            "algorithm,created_at) VALUES (?,?,?,?,?,?,?)",
+            (g.user_id, key_id, public_pem, certificate_pem, encrypted_private_key,
+             pdf_signing.ALGORITHM, stamp),
+        )
+        audit_customer_security(
+            conn, g.user_id, "signing_key_generated", "success"
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        existing = active_user_signing_key(conn, g.user_id)
+        if existing:
+            return jsonify(public_signing_key_info(existing))
+        raise
+    row = conn.execute(
+        "SELECT * FROM user_keys WHERE id=?", (cursor.lastrowid,)
+    ).fetchone()
+    return jsonify(public_signing_key_info(row)), 201
+
+
+@app.post("/api/me/documents/<kind>/sign")
+@require_auth
+@require_role("customer")
+def sign_my_document(kind):
+    if kind not in ("ktp", "supporting_doc"):
+        return err("Hanya KTP atau dokumen pendukung PDF yang dapat ditandatangani", 400)
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT * FROM documents WHERE user_id=? AND kind=?",
+        (g.user_id, kind),
+    ).fetchone()
+    if not row:
+        return err("Dokumen tidak ditemukan", 404)
+    if Path(row["original_name"]).suffix.lower() != ".pdf":
+        return err("Dokumen yang dipilih bukan PDF", 415)
+    application = conn.execute(
+        "SELECT wrapped_dek FROM account_applications WHERE user_id=?",
+        (g.user_id,),
+    ).fetchone()
+    if application and application["wrapped_dek"]:
+        return err("Dokumen review sudah dibagikan; tanda tangan baru tidak dapat diterapkan", 409)
+    signing_key = active_user_signing_key(conn, g.user_id)
+    if not signing_key:
+        return err("Buat key pair tanda tangan sebelum menandatangani PDF", 409)
+
+    try:
+        original = hooks.unprotect(
+            _stored_file(row["path"]).read_bytes(), user_id=g.user_id, purpose=kind
+        )
+        private_key = pdf_signing.load_user_private_key(
+            signing_key["encrypted_private_key"], g.user_id, signing_key["key_id"]
+        )
+        signed = pdf_signing.sign_pdf(
+            original, private_key, signing_key["certificate_pem"]
+        )
+    except (OSError, ValueError, ciphers.IntegrityError) as exc:
+        if isinstance(exc, pdf_signing.SigningConfigurationError):
+            return err(str(exc), 503)
+        return err(str(exc), 422)
+
+    new_path = STORAGE_DIR / str(g.user_id) / f"{secrets.token_hex(16)}.bin"
+    old_path = row["path"]
+    try:
+        new_path.write_bytes(
+            hooks.protect(signed, user_id=g.user_id, purpose=kind)
+        )
+        conn.execute(
+            "UPDATE documents SET path=?,size=?,sha256=?,mime='application/pdf',"
+            "signature_status='signed' "
+            "WHERE user_id=? AND kind=?",
+            (str(new_path), len(signed), hashlib.sha256(signed).hexdigest(),
+             g.user_id, kind),
+        )
+        audit_customer_security(
+            conn, g.user_id, "document_signed", "success", kind
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        new_path.unlink(missing_ok=True)
+        raise
+    try:
+        _stored_file(old_path).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        app.logger.exception("Could not remove previous encrypted customer document")
+    return jsonify({
+        "status": "SIGNED",
+        "message": "PDF berhasil ditandatangani dan disimpan terenkripsi",
+        "key_id": signing_key["key_id"],
+        "size": len(signed),
+    })
+
+
+@app.get("/api/me/documents/<kind>/verify")
+@require_auth
+@require_role("customer")
+def verify_my_document(kind):
+    if kind not in ("ktp", "supporting_doc"):
+        return err("Hanya KTP atau dokumen pendukung PDF yang dapat diverifikasi", 400)
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT * FROM documents WHERE user_id=? AND kind=?",
+        (g.user_id, kind),
+    ).fetchone()
+    if not row:
+        return err("Dokumen tidak ditemukan", 404)
+    if Path(row["original_name"]).suffix.lower() != ".pdf":
+        return err("Dokumen yang dipilih bukan PDF", 415)
+    try:
+        data = hooks.unprotect(
+            _stored_file(row["path"]).read_bytes(), user_id=g.user_id, purpose=kind
+        )
+    except (OSError, ValueError, ciphers.IntegrityError) as exc:
+        audit_customer_security(
+            conn, g.user_id, "document_signature_verified", "failed", kind,
+            "Stored document integrity check failed",
+        )
+        conn.commit()
+        return err(str(exc), 500)
+    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), row["sha256"]):
+        result = {"status": "INVALID", "reason": "Stored document integrity check failed"}
+    else:
+        signing_key = active_user_signing_key(conn, g.user_id)
+        result = pdf_signing.verify_pdf(
+            data, signing_key["public_key_pem"] if signing_key else None
+        )
+    audit_customer_security(
+        conn, g.user_id, "document_signature_verified",
+        "success" if result["status"] == "VALID" else "failed",
+        kind, result.get("reason"),
+    )
+    conn.commit()
+    return jsonify(result)
+
+
+@app.get("/api/admin/applications/<int:application_id>/documents/<kind>/verify")
+@require_auth
+@require_role("admin")
+def verify_admin_review_document(application_id, kind):
+    if kind not in ("ktp", "supporting_doc"):
+        return err("Hanya KTP atau dokumen pendukung PDF yang dapat diverifikasi", 400)
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT a.status,a.user_id,a.wrapped_dek,a.package_imported_at,"
+        "k.admin_id,k.key_id,k.encrypted_private_key,k.active,"
+        "d.original_name,d.path,d.sha256 "
+        "FROM account_applications a "
+        "JOIN admin_keys k ON k.id=a.admin_key_id "
+        "JOIN application_review_documents d ON d.application_id=a.id "
+        "WHERE a.id=? AND d.kind=?",
+        (application_id, kind),
+    ).fetchone()
+    if not row:
+        return err("Dokumen aplikasi tidak ditemukan", 404)
+    if row["admin_id"] != g.user_id or not row["active"]:
+        return err("Akses tidak diizinkan", 403)
+    if row["status"] != "pending_review" or not row["package_imported_at"]:
+        return err("Dokumen belum dapat ditinjau", 403)
+    if Path(row["original_name"]).suffix.lower() != ".pdf":
+        return err("Dokumen yang dipilih bukan PDF", 415)
+
+    try:
+        private_key = key_management.load_admin_private_key(
+            row["encrypted_private_key"], g.user_id, row["key_id"]
+        )
+        dek = key_management.unwrap_dek(private_key, row["wrapped_dek"])
+        encrypted = _stored_file(row["path"]).read_bytes()
+        data = key_management.decrypt_review_document(
+            dek, encrypted, application_id=application_id,
+            user_id=row["user_id"], kind=kind,
+        )
+    except (OSError, ValueError, key_management.KeyManagementError) as exc:
+        audit_application(
+            conn, application_id, g.user_id, "document_signature_verified",
+            "failed", kind, "Review document integrity check failed",
+        )
+        conn.commit()
+        return err(str(exc), 500)
+
+    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), row["sha256"]):
+        result = {"status": "INVALID", "reason": "Review document integrity check failed"}
+    else:
+        owner_key = active_user_signing_key(conn, row["user_id"])
+        result = pdf_signing.verify_pdf(
+            data, owner_key["public_key_pem"] if owner_key else None
+        )
+    audit_application(
+        conn, application_id, g.user_id, "document_signature_verified",
+        "success" if result["status"] == "VALID" else "failed",
+        kind, result.get("reason"),
+    )
+    conn.commit()
+    return jsonify(result)
 
 
 if __name__ == "__main__":
