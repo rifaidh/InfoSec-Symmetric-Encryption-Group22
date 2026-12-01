@@ -126,31 +126,37 @@
         const row = document.createElement("div");
         row.className = "review-document";
         const detail = document.createElement("div");
+        detail.className = "review-document-details";
         const name = document.createElement("strong");
         name.textContent = labels[doc.kind] || doc.kind;
         const meta = document.createElement("small");
         meta.textContent = doc.original_name + " · " + Math.max(1, Math.round(doc.size / 1024)) + " KB";
         detail.append(name, meta);
+        const actions = document.createElement("div");
+        actions.className = "review-document-actions";
         const open = document.createElement("button");
         open.type = "button";
         open.className = "secondary-button";
         open.textContent = "Unduh / buka";
         open.addEventListener("click", () => downloadReviewDocument(id, doc));
-        row.append(detail, open);
+        let verificationMessage;
         if (["ktp", "supporting_doc"].includes(doc.kind) && /\.pdf$/i.test(doc.original_name)) {
           const verify = document.createElement("button");
           verify.type = "button";
           verify.className = "secondary-button";
           verify.textContent = "Verifikasi tanda tangan";
-          const verificationMessage = document.createElement("p");
+          verificationMessage = document.createElement("p");
           verificationMessage.className = "signature-verification-message hidden";
           verificationMessage.setAttribute("role", "status");
           verificationMessage.setAttribute("aria-live", "polite");
           verify.addEventListener("click", () =>
             verifyReviewDocument(id, doc, verify, verificationMessage)
           );
-          row.append(verify, verificationMessage);
+          actions.append(verify);
         }
+        actions.append(open);
+        row.append(detail, actions);
+        if (verificationMessage) row.append(verificationMessage);
         docs.append(row);
       });
       document.querySelector("#rejection-reason").value = "";

@@ -66,7 +66,9 @@ input[type=file] { max-width: 100%; color: var(--muted); font-size: 10px; }
 .decision-actions { margin-top: 11px; display: flex; flex-wrap: wrap; gap: 9px; }
 .review-document-list { display: grid; gap: 8px; }
 .review-document { padding: 10px 11px; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 9px; }
-.review-document > div { flex: 1 1 140px; }
+.review-document-details { min-width: 0; flex: 1 1 140px; }
+.review-document-actions { min-width: 0; max-width: 100%; flex: 0 0 auto; margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.review-document-actions .secondary-button { white-space: nowrap; }
 .review-document strong, .review-document small { display: block; }
 .review-document strong { font-size: 10px; }
 .review-document small { margin-top: 4px; color: var(--muted); font-size: 9px; }
