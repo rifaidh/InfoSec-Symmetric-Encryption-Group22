@@ -178,15 +178,26 @@
       metadata.textContent = `${documentInfo.original_name} · ${formatBytes(documentInfo.size)}`;
       detail.append(title, metadata);
       info.append(icon, detail);
-      const download = document.createElement("button");
-      download.className = "download-button";
-      download.type = "button";
-      download.innerHTML = '<span>Unduh</span><span aria-hidden="true">↓</span>';
-      download.addEventListener("click", () => downloadDocument(documentInfo, download));
-      item.append(info, download);
-      if (isPdfDocument(documentInfo)) addPdfSignatureActions(item, documentInfo);
+      item.append(info);
+      if (isPdfDocument(documentInfo)) {
+        addPdfSignatureActions(item, documentInfo, true, false, "Unduh");
+      } else {
+        const actions = document.createElement("div");
+        actions.className = "document-actions";
+        actions.append(createDownloadButton(documentInfo, "Unduh"));
+        item.append(actions);
+      }
       list.append(item);
     });
+  }
+
+  function createDownloadButton(documentInfo, label) {
+    const download = document.createElement("button");
+    download.className = "download-button";
+    download.type = "button";
+    download.innerHTML = `<span>${label}</span><span aria-hidden="true">↓</span>`;
+    download.addEventListener("click", () => downloadDocument(documentInfo, download));
+    return download;
   }
 
   function isPdfDocument(documentInfo) {
@@ -195,21 +206,13 @@
   }
 
   function addPdfSignatureActions(container, documentInfo, includeDownload = false,
-                                  signingLocked = false) {
+                                  signingLocked = false, downloadLabel = "Unduh PDF") {
     const actions = document.createElement("div");
     actions.className = "document-actions";
-    if (includeDownload) {
-      const download = document.createElement("button");
-      download.className = "download-button signature-button";
-      download.type = "button";
-      download.textContent = "Unduh PDF";
-      download.addEventListener("click", () => downloadDocument(documentInfo, download));
-      actions.append(download);
-    }
-    for (const [label, handler] of [
-      ["Tanda tangani", signDocument],
-      ["Verifikasi", verifyDocument],
-    ]) {
+    const signatureActions = documentInfo.signature_status === "signed"
+      ? [["Verifikasi", verifyDocument]]
+      : [["Tanda tangani", signDocument], ["Verifikasi", verifyDocument]];
+    for (const [label, handler] of signatureActions) {
       const button = document.createElement("button");
       button.className = "download-button signature-button";
       button.type = "button";
@@ -220,6 +223,9 @@
       }
       button.addEventListener("click", () => handler(documentInfo.kind, button));
       actions.append(button);
+    }
+    if (includeDownload) {
+      actions.append(createDownloadButton(documentInfo, downloadLabel));
     }
     container.append(actions);
   }
@@ -241,13 +247,27 @@
   async function refreshSigningKeyStatus() {
     const { body } = await request("/api/me/keys");
     const statusText = body.has_key
-      ? `${body.subject} · RSA 2048 / SHA-256 · key ${body.key_id} · SHA-256 ${body.fingerprint_sha256.slice(0, 16)}…`
+      ? "Tanda tangan digital aktif."
       : "Belum ada key pair. Buat key pair sebelum menandatangani dokumen.";
     document.querySelectorAll(
       "#application-signing-key-status, #dashboard-signing-key-status"
     ).forEach((element) => { element.textContent = statusText; });
     document.querySelectorAll(".generate-signing-key").forEach((button) => {
       button.classList.toggle("hidden", Boolean(body.has_key));
+    });
+    document.querySelectorAll(".certificate-details").forEach((details) => {
+      details.classList.toggle("hidden", !body.has_key);
+      if (!body.has_key) return;
+      details.querySelector('[data-certificate-field="subject"]').textContent = body.subject;
+      details.querySelector('[data-certificate-field="expires_at"]').textContent =
+        new Date(body.expires_at).toLocaleDateString("id-ID", {
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          timeZone: "UTC",
+        });
+      details.querySelector('[data-certificate-field="fingerprint"]').textContent =
+        (body.fingerprint_sha256.match(/.{2}/g) || []).join(":").toUpperCase();
     });
   }
 
@@ -556,7 +576,7 @@
       showAuth("login");
       loginForm.elements.email.value = registeredEmail;
       loginForm.elements.password.value = "";
-      setMessage(loginMessage, body.message + ". Masuk untuk melihat status dan mengirim paket kunci melalui WhatsApp.", "success");
+      setMessage(loginMessage, body.message + " Masuk untuk melihat status dan mengirim paket kunci melalui WhatsApp.", "success");
       loginPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
       if (Object.keys(error.fields || {}).length) {
@@ -573,7 +593,7 @@
 
   function stepForField(name) {
     if (["ktp", "supporting_doc", "selfie_video"].includes(name)) return 2;
-    if (["password", "consent_pdp"].includes(name)) return 3;
+    if (["password", "consent_pdp", "consent_signature"].includes(name)) return 3;
     return 1;
   }
 

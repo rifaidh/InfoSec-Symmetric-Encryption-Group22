@@ -7,7 +7,7 @@
 
 ## 1. Ringkasan
 
-Assignment ini menambahkan tanda tangan digital pada dokumen PDF pendaftaran di aplikasi Ruang. Nasabah dapat membuat key pair, menandatangani PDF KTP atau dokumen pendukung, dan memeriksa hasilnya. Admin juga dapat memverifikasi dokumen yang telah dibuka dari salinan review. Signature disematkan ke dalam struktur PDF, sehingga aplikasi lain yang mendukung signature PDF dapat mendeteksinya.
+Assignment ini menambahkan tanda tangan digital pada dokumen PDF pendaftaran di aplikasi Ruang. Setelah menyetujui persetujuan digital-signature yang terpisah pada formulir, nasabah memperoleh key pair secara otomatis dan PDF KTP/dokumen pendukung yang diunggah langsung ditandatangani saat pendaftaran. Nasabah dapat memeriksa hasilnya, dan admin dapat memverifikasi dokumen yang telah dibuka dari salinan review. Signature disematkan ke dalam struktur PDF, sehingga aplikasi lain yang mendukung signature PDF dapat mendeteksinya.
 
 Implementasi menggunakan RSA 2048-bit, SHA-256, CMS `SignedData`, dan signature PDF dengan `/ByteRange` serta `/Contents`. Aplikasi memeriksa integritas dokumen dan mencocokkan public key penanda tangan dengan key aktif pemilik dokumen. PDF ditandatangani sebelum dienkripsi untuk penyimpanan atau review.
 
@@ -27,20 +27,21 @@ Signature tidak diterapkan ke file non-PDF. Integrasi dengan CA publik/PSrE, tru
 
 ### 3.1 Key pair dan sertifikat
 
-Sistem membuat key pair RSA 2048-bit dan sertifikat X.509 self-signed yang memuat identitas pemilik. Public key dan sertifikat disimpan pada tabel `user_keys`. Private key dienkripsi menggunakan AES-256-GCM sebelum disimpan; nonce dan authentication tag digunakan untuk mendeteksi perubahan pada ciphertext. API tidak mengembalikan private key.
+Saat pendaftaran dikirim dengan persetujuan tanda tangan digital, sistem membuat key pair RSA 2048-bit dan sertifikat X.509 self-signed yang memuat identitas pemilik. Public key dan sertifikat disimpan pada tabel `user_keys`. Private key dienkripsi menggunakan AES-256-GCM sebelum disimpan; nonce dan authentication tag digunakan untuk mendeteksi perubahan pada ciphertext. API tidak mengembalikan private key. Waktu persetujuan tanda tangan digital disimpan pada aplikasi dan dicatat terpisah dari persetujuan pemrosesan data.
 
 Untuk prototype ini, key enkripsi private key adalah secret server `RUANG_SIGNING_KEY_ENCRYPTION_KEY`, bukan passphrase yang hanya diketahui nasabah atau kunci pada HSM. Server membuka private key di memori ketika proses signing berlangsung. Ini merupakan batasan penting untuk penggunaan produksi.
 
 ### 3.2 Penandatanganan PDF
 
-Proses signing berjalan sebelum enkripsi dokumen:
+Proses signing berjalan otomatis saat submit pendaftaran, sebelum enkripsi dokumen:
 
-1. Sistem memeriksa bahwa input adalah PDF dan belum memiliki signature.
-2. Struktur PDF diberi AcroForm signature field, `/Filter /Adobe.PPKLite`, dan `/SubFilter /adbe.pkcs7.detached`.
-3. Sistem menentukan `/ByteRange` yang mencakup seluruh file kecuali nilai `/Contents`, lalu menghitung digest SHA-256 atas byte yang dicakup.
-4. Sistem membentuk CMS `SignedData` dengan atribut `contentType`, `signingTime`, dan `messageDigest`.
-5. Digest atribut ditandatangani dengan RSA PKCS#1 v1.5 menggunakan SHA-256, lalu CMS ditempatkan ke `/Contents`.
-6. PDF bertanda tangan disimpan kembali melalui mekanisme enkripsi dokumen Ruang yang sudah ada.
+1. Sistem hanya mencoba menandatangani `ktp` dan `supporting_doc` dengan ekstensi `.pdf`; file non-PDF tetap melalui alur enkripsi biasa.
+2. Sistem memeriksa bahwa input PDF valid dan belum memiliki signature. Jika PDF tidak dapat ditandatangani atau konfigurasi key tidak tersedia, pendaftaran gagal tanpa menyimpan akun parsial.
+3. Struktur PDF diberi AcroForm signature field, `/Filter /Adobe.PPKLite`, dan `/SubFilter /adbe.pkcs7.detached`.
+4. Sistem menentukan `/ByteRange` yang mencakup seluruh file kecuali nilai `/Contents`, lalu menghitung digest SHA-256 atas byte yang dicakup.
+5. Sistem membentuk CMS `SignedData` dengan atribut `contentType`, `signingTime`, dan `messageDigest`.
+6. Digest atribut ditandatangani dengan RSA PKCS#1 v1.5 menggunakan SHA-256, lalu CMS ditempatkan ke `/Contents`.
+7. PDF bertanda tangan disimpan melalui mekanisme enkripsi dokumen Ruang yang sudah ada. Audit mencatat pembuatan key pair dan setiap dokumen yang ditandatangani.
 
 Logika penghitungan dan validasi ByteRange, hashing, signing/verifikasi RSA, serta owner binding berada di `BE/pdf_signing.py`. `pypdf` menangani struktur PDF dan `asn1crypto` menangani serialisasi/deserialisasi CMS.
 
@@ -76,9 +77,11 @@ Pengujian mencakup:
 | Nilai ByteRange dimanipulasi | `INVALID` |
 | Dokumen diverifikasi dengan public key pemilik lain | `INVALID` |
 | PDF tidak valid atau sudah memiliki signature | Signing ditolak |
-| Alur key generation, signing, download, dan verifikasi endpoint | Berhasil; private key tidak dikembalikan API |
+| Submit tanpa persetujuan signature yang eksplisit | Ditolak; tidak ada akun parsial |
+| Submit dengan persetujuan dan PDF valid | Key pair dibuat dan PDF ditandatangani otomatis; private key tidak dikembalikan API |
+| Alur download, verifikasi nasabah, dan verifikasi admin | Berhasil |
 
-Suite pengujian yang dijalankan pada implementasi mencatat **25 test lulus**. CMS detached juga diperiksa secara independen menggunakan OpenSSL. Pada uji Adobe Acrobat Reader, ringkasan menyatakan dokumen tidak dimodifikasi sejak ditandatangani, sementara status signature tampil `UNKNOWN`. Status ini konsisten dengan sertifikat self-signed yang belum dipercaya Reader; status trust tersebut berbeda dari pemeriksaan owner binding oleh aplikasi Ruang.
+Suite pengujian yang dijalankan pada implementasi mencatat **27 test lulus**. CMS detached juga diperiksa secara independen menggunakan OpenSSL. Pada uji Adobe Acrobat Reader, ringkasan menyatakan dokumen tidak dimodifikasi sejak ditandatangani, sementara status signature tampil `UNKNOWN`. Status ini konsisten dengan sertifikat self-signed yang belum dipercaya Reader; status trust tersebut berbeda dari pemeriksaan owner binding oleh aplikasi Ruang.
 
 ## 5. Kesimpulan
 
