@@ -184,8 +184,117 @@
       download.innerHTML = '<span>Unduh</span><span aria-hidden="true">↓</span>';
       download.addEventListener("click", () => downloadDocument(documentInfo, download));
       item.append(info, download);
+      if (isPdfDocument(documentInfo)) addPdfSignatureActions(item, documentInfo);
       list.append(item);
     });
+  }
+
+  function isPdfDocument(documentInfo) {
+    return ["ktp", "supporting_doc"].includes(documentInfo.kind) &&
+      /\.pdf$/i.test(documentInfo.original_name || "");
+  }
+
+  function addPdfSignatureActions(container, documentInfo, includeDownload = false,
+                                  signingLocked = false) {
+    const actions = document.createElement("div");
+    actions.className = "document-actions";
+    if (includeDownload) {
+      const download = document.createElement("button");
+      download.className = "download-button signature-button";
+      download.type = "button";
+      download.textContent = "Unduh PDF";
+      download.addEventListener("click", () => downloadDocument(documentInfo, download));
+      actions.append(download);
+    }
+    for (const [label, handler] of [
+      ["Tanda tangani", signDocument],
+      ["Verifikasi", verifyDocument],
+    ]) {
+      const button = document.createElement("button");
+      button.className = "download-button signature-button";
+      button.type = "button";
+      button.textContent = label;
+      if (label === "Tanda tangani" && signingLocked) {
+        button.disabled = true;
+        button.title = "Salinan review sudah dibagikan dan tidak dapat diperbarui.";
+      }
+      button.addEventListener("click", () => handler(documentInfo.kind, button));
+      actions.append(button);
+    }
+    container.append(actions);
+  }
+
+  function renderApplicationSignatureDocuments(documents, signingLocked) {
+    const container = document.querySelector("#application-signature-documents");
+    container.replaceChildren();
+    documents.filter(isPdfDocument).forEach((documentInfo) => {
+      const row = document.createElement("div");
+      row.className = "signature-document";
+      const name = document.createElement("strong");
+      name.textContent = `${documentLabels[documentInfo.kind] || "Dokumen"} · ${documentInfo.original_name}`;
+      row.append(name);
+      addPdfSignatureActions(row, documentInfo, true, signingLocked);
+      container.append(row);
+    });
+  }
+
+  async function refreshSigningKeyStatus() {
+    const { body } = await request("/api/me/keys");
+    const statusText = body.has_key
+      ? `${body.subject} · RSA 2048 / SHA-256 · key ${body.key_id} · SHA-256 ${body.fingerprint_sha256.slice(0, 16)}…`
+      : "Belum ada key pair. Buat key pair sebelum menandatangani dokumen.";
+    document.querySelectorAll(
+      "#application-signing-key-status, #dashboard-signing-key-status"
+    ).forEach((element) => { element.textContent = statusText; });
+    document.querySelectorAll(".generate-signing-key").forEach((button) => {
+      button.classList.toggle("hidden", Boolean(body.has_key));
+    });
+  }
+
+  async function generateSigningKey(button) {
+    button.disabled = true;
+    try {
+      const { body } = await request("/api/me/keys/generate", { method: "POST" });
+      await refreshSigningKeyStatus();
+      showToast(`Key pair berhasil dibuat untuk ${body.subject}.`);
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function signDocument(kind, button) {
+    button.disabled = true;
+    try {
+      const { body } = await request(
+        `/api/me/documents/${encodeURIComponent(kind)}/sign`, { method: "POST" }
+      );
+      showToast(body.message);
+      if (dashboardView.classList.contains("hidden")) await showApplication();
+      else await loadDashboard();
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function verifyDocument(kind, button) {
+    button.disabled = true;
+    try {
+      const { body } = await request(
+        `/api/me/documents/${encodeURIComponent(kind)}/verify`
+      );
+      const message = body.status === "VALID"
+        ? `VALID · ${body.signer} · ${body.signing_time || "waktu tidak tersedia"}`
+        : `INVALID · ${body.reason}`;
+      showToast(message, body.status !== "VALID");
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function formatBytes(size) {
@@ -232,7 +341,12 @@
     document.querySelector("#today-date").textContent = new Intl.DateTimeFormat("id-ID", {
       weekday: "long", day: "numeric", month: "long",
     }).format(new Date());
-    renderDocuments(body.documents || []);
+    const documents = body.documents || [];
+    renderDocuments(documents);
+    document.querySelector("#dashboard-signature-panel").classList.toggle(
+      "hidden", !documents.some(isPdfDocument)
+    );
+    if (documents.some(isPdfDocument)) await refreshSigningKeyStatus();
     authView.classList.add("hidden");
     dashboardView.classList.remove("hidden");
     document.querySelector("#top-navigation").classList.add("hidden");
@@ -262,10 +376,12 @@
     const reason = document.querySelector("#application-reason");
     const packagePanel = document.querySelector("#application-package");
     const requestPanel = document.querySelector("#application-request");
+    const signaturePanel = document.querySelector("#application-signature-panel");
     document.querySelector("#application-status").textContent = labels[status] || "Status aplikasi";
     reason.classList.add("hidden");
     packagePanel.classList.add("hidden");
     requestPanel.classList.add("hidden");
+    signaturePanel.classList.add("hidden");
 
     if (status === "pending_request") {
       title.textContent = "Pendaftaran diterima.";
@@ -291,6 +407,14 @@
       }
     } else if (status === "approved") {
       await loadDashboard();
+    }
+    const pdfDocuments = (body.documents || []).filter(isPdfDocument);
+    if (status !== "approved" && status !== "rejected" && pdfDocuments.length) {
+      signaturePanel.classList.remove("hidden");
+      renderApplicationSignatureDocuments(
+        pdfDocuments, Boolean(body.key_package_ready) || status === "pending_review"
+      );
+      await refreshSigningKeyStatus();
     }
   }
 
@@ -514,6 +638,9 @@
   document.querySelector("#application-logout").addEventListener("click", logout);
   document.querySelector("#send-package-whatsapp").addEventListener("click", sendKeyPackageWhatsApp);
   document.querySelector("#grant-review-access").addEventListener("click", grantReviewAccess);
+  document.querySelectorAll(".generate-signing-key").forEach((button) => {
+    button.addEventListener("click", () => generateSigningKey(button));
+  });
 
   if (sessionStorage.getItem(TOKEN_KEY)) {
     request("/api/session").then(({ body }) => {

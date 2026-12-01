@@ -1,2 +1,6 @@
 Flask>=3.0
+python-dotenv>=1.0
 pycryptodome>=3.20
+cryptography>=44
+pypdf>=5.0
+asn1crypto>=1.5.1

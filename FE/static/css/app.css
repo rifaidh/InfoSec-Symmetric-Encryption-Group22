@@ -141,3 +141,13 @@ input:focus, textarea:focus { border-color: #8d9274 !important; box-shadow: 0 0 
 }
 @media (max-width: 420px) { .top-navigation { gap: 8px; }.top-navigation a { font-size: 7px; }.topbar { gap: 5px; }.nav-cta { padding: 0 9px; font-size: 7px; }.auth-layout { padding-right: 12px; padding-left: 12px; }.landing-intro h1 { font-size: 39px; }.issue-index { display: none; }.welcome-visual { min-height: 300px; }.preview-card { width: 78%; }.auth-panel { padding-right: 17px; padding-left: 17px; }.field-grid { gap: 10px 8px; }.field-grid .field-label { font-size: 8px; }.upload-card { gap: 7px; padding-right: 7px; padding-left: 7px; }.upload-action { gap: 3px; font-size: 7px; }.profile-grid { grid-template-columns: 1fr 1fr; }.document-detail > span { max-width: 48vw; }.dashboard { padding-right: 13px; padding-left: 13px; } }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+.document-row { flex-wrap: wrap; }
+.document-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.signature-button { min-width: 0; justify-content: center; }
+.signature-panel { margin-bottom: 12px; padding: 13px 15px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line); border-radius: 11px; background: #f6f5ef; }
+.signature-panel strong, .signature-panel p { margin: 0; }
+.signature-panel strong { color: #383832; font-size: 10px; }
+.signature-panel p { margin-top: 5px; color: var(--muted); font-size: 8px; overflow-wrap: anywhere; }
+.signature-document { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.signature-document > strong { display: block; margin-bottom: 8px; color: #383832; font-size: 9px; overflow-wrap: anywhere; }
+.application-package .signature-button { min-width: auto; }

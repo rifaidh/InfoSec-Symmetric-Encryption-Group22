@@ -10,7 +10,7 @@ Install dependencies:
 
     pip install -r requirements.txt
 
-Set required environment variables in the shell. Use different random secrets for MASTER_KEY, LOOKUP_KEY, and BANK_REVIEW_KEY_ENCRYPTION_KEY. The last variable must be 64 hexadecimal characters. Set ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_NAME as well.
+Copy `.env.example` to `.env` and fill in the values. The app loads `.env` automatically; do not commit it. Use different random secrets for MASTER_KEY, LOOKUP_KEY, BANK_REVIEW_KEY_ENCRYPTION_KEY, and RUANG_SIGNING_KEY_ENCRYPTION_KEY. Both key-encryption secrets must be 64 hexadecimal characters. Set ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_NAME as well.
 
 Provision the reviewer account and RSA key, then start Flask:
 
@@ -19,13 +19,13 @@ Provision the reviewer account and RSA key, then start Flask:
 
 Open http://127.0.0.1:5000. Applicants use the regular login page. After admin login, the app redirects to /admin.
 
-The WhatsApp recipient defaults to `6285718899160`. To change it, set `BANK_REVIEW_WHATSAPP` to an international number without `+` before starting Flask. The `.env.example` file is only an example and is not loaded automatically. Once the applicant grants access, they press **Kirim ke WhatsApp admin**, verify the recipient and JSON text, then press Send in WhatsApp. The admin copies only the JSON and pastes it into `/admin`. Setting ADMIN_EMAIL in `.env.example` does not change the login email of an admin already provisioned in the SQLite database.
+The WhatsApp recipient defaults to `6285718899160`. To change it, set `BANK_REVIEW_WHATSAPP` to an international number without `+` before starting Flask. Once the applicant grants access, they press **Kirim ke WhatsApp admin**, verify the recipient and JSON text, then press Send in WhatsApp. The admin copies only the JSON and pastes it into `/admin`. Changing ADMIN_EMAIL in `.env` does not change the login email of an admin already provisioned in the SQLite database.
 
 ## Account application workflow
 
 1. Applicant submits the existing registration form and required files.
-2. The app stores customer-encrypted files; the application waits for an admin request. No account number is shown.
-3. Admin requests access. Applicant accepts in their own session; their browser generates a DEK, encrypts review copies, and wraps the DEK for the admin.
+2. The app stores customer-encrypted files; the application waits for an admin request. A PDF owner can generate a signing key and sign their KTP/supporting PDF while the application is pending. No account number is shown.
+3. Admin requests access. Applicant accepts in their own session; their browser generates a DEK, encrypts review copies of the already-signed documents, and wraps the DEK for the admin.
 4. Applicant sends the RSA-wrapped-key JSON as text through WhatsApp after granting access.
 5. Admin pastes the JSON into the import form, reviews documents, then approves or rejects with a reason.
 6. Approval activates the account and exposes the account number. Rejection keeps the account inactive.
@@ -53,6 +53,11 @@ For this class prototype, the account number is reserved internally at registrat
 | POST | /api/admin/applications/{id}/decision | Approve or reject. |
 | GET | /api/me | Active customer's profile, account, and own documents. |
 | GET | /api/me/documents/{kind} | Download own document only. |
+| GET | /api/me/keys | Read public signing-key and certificate metadata. |
+| POST | /api/me/keys/generate | Generate an RSA-2048 key pair and self-signed X.509 certificate if absent. |
+| POST | /api/me/documents/{kind}/sign | Embed a detached CMS signature in the owner's PDF. |
+| GET | /api/me/documents/{kind}/verify | Verify PDF integrity and owner binding. |
+| GET | /api/admin/applications/{id}/documents/{kind}/verify | Verify a decrypted review-copy PDF and its owner binding. |
 | POST | /api/logout | Revoke current session. |
 
 ## Cryptography and storage
@@ -61,7 +66,11 @@ For this class prototype, the account number is reserved internally at registrat
 - Temporary admin review copies: AES-256-GCM with a random DEK per application and a unique nonce per file.
 - DEK delivery: RSA-OAEP-SHA256 using the provisioned reviewer public key. Only wrapped DEK is stored or placed in the package.
 - Reviewer private key: encrypted at rest under BANK_REVIEW_KEY_ENCRYPTION_KEY, separate from MASTER_KEY.
-- Audit records cover package import/export, document access, and decisions. Do not log key material or plaintext.
+- Customer signing private key: encrypted at rest with AES-256-GCM under RUANG_SIGNING_KEY_ENCRYPTION_KEY, with user/key-specific authenticated data. The matching certificate and public key are stored in `user_keys`.
+- PDF signatures use `/ByteRange`, `/Contents`, `/Adobe.PPKLite`, and `/adbe.pkcs7.detached`; signing attributes, byte-range hashing, signature verification, and owner binding are implemented in `BE/pdf_signing.py`. `pypdf` handles PDF structure and `asn1crypto` handles CMS DER serialization.
+- Signing is performed before review-copy encryption. In-app verification checks both the detached signature and that its certificate public key matches the owner's active database key. The self-signed certificate is not trusted by third-party readers by default.
+- The signing encryption key is a prototype-wide server secret, not a per-customer passphrase or HSM key. Keep it separate from all other secrets, restrict access, and back it up securely; compromise can expose all stored signing private keys.
+- Audit records cover key generation, signing, verification, package import/export, document access, and decisions. Do not log key material or plaintext.
 - The prototype backend can unlock the reviewer private key. This demonstrates key management but is not end-to-end encryption.
 
 The account number is reserved internally before approval because the existing users table requires it. The API and UI withhold it until the account is approved.

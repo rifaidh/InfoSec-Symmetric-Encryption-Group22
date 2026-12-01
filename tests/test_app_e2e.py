@@ -11,11 +11,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from pypdf import PdfWriter
+
 BE = str(Path(__file__).resolve().parents[1] / "BE")
 
 
 def load_app(cipher, tmp):
-    os.environ.update(MASTER_KEY="e2e", DB_PATH=f"{tmp}/t.db", STORAGE_DIR=f"{tmp}/st")
+    os.environ.update(
+        MASTER_KEY="e2e",
+        DB_PATH=f"{tmp}/t.db",
+        STORAGE_DIR=f"{tmp}/st",
+        RUANG_SIGNING_KEY_ENCRYPTION_KEY="12" * 32,
+        BANK_REVIEW_KEY_ENCRYPTION_KEY="34" * 32,
+    )
     if cipher:
         os.environ["CIPHER"] = cipher
     else:
@@ -49,6 +57,14 @@ def seed_reviewer(mod):
 FORM = dict(full_name="Budi Santoso", nik="3578012345670001", email="budi@mail.com",
             phone="08123456789", date_of_birth="2000-05-01", address="Jl. Raya No. 1 Surabaya",
             password="rahasia123", consent_pdp="true")
+
+
+def make_pdf():
+    output = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=250, height=250)
+    writer.write(output)
+    return output.getvalue()
 
 
 class E2E(unittest.TestCase):
@@ -115,6 +131,133 @@ class E2E(unittest.TestCase):
             profile_blob, cipher = conn.execute("SELECT profile, cipher FROM users WHERE role='customer'").fetchone()
             self.assertEqual((ciphers._BY_ID[profile_blob[2]].name, cipher), ("aes", "aes"))
             conn.close()
+
+    def test_customer_signing_and_admin_review_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = load_app("aes", tmp)
+            app = mod.app
+            seed_reviewer(mod)
+            with app.app_context():
+                reviewer_public, reviewer_private = mod.key_management.generate_admin_keypair(
+                    1, "reviewer_dummy"
+                )
+                db_conn = mod.db.get_db()
+                db_conn.execute(
+                    "UPDATE admin_keys SET public_key_pem=?,encrypted_private_key=? "
+                    "WHERE id=1",
+                    (reviewer_public, reviewer_private),
+                )
+                db_conn.commit()
+
+            client = app.test_client()
+            pdf_data = make_pdf()
+            data = dict(
+                FORM,
+                ktp=(io.BytesIO(pdf_data), "ktp.pdf"),
+                supporting_doc=(io.BytesIO(pdf_data), "supporting.pdf"),
+                selfie_video=(io.BytesIO(b"selfie-video"), "video.mp4"),
+            )
+            response = client.post(
+                "/api/register", data=data, content_type="multipart/form-data"
+            )
+            self.assertEqual(response.status_code, 201, response.json)
+            customer_token = client.post(
+                "/api/login",
+                json={"email": "budi@mail.com", "password": "rahasia123"},
+            ).json["token"]
+            customer_headers = {"Authorization": f"Bearer {customer_token}"}
+
+            key_response = client.post(
+                "/api/me/keys/generate", headers=customer_headers
+            )
+            self.assertEqual(key_response.status_code, 201, key_response.json)
+            self.assertFalse(any("private" in key for key in key_response.json))
+            self.assertEqual(
+                client.post(
+                    "/api/me/documents/supporting_doc/sign",
+                    headers=customer_headers,
+                ).status_code,
+                200,
+            )
+            result = client.get(
+                "/api/me/documents/supporting_doc/verify",
+                headers=customer_headers,
+            )
+            self.assertEqual(result.status_code, 200, result.json)
+            self.assertEqual(result.json["status"], "VALID")
+            download = client.get(
+                "/api/me/documents/supporting_doc", headers=customer_headers
+            )
+            self.assertEqual(download.status_code, 200)
+            self.assertIn(b"/adbe.pkcs7.detached", download.data)
+            with app.app_context():
+                db_conn = mod.db.get_db()
+                encrypted_private = db_conn.execute(
+                    "SELECT encrypted_private_key FROM user_keys WHERE user_id=2"
+                ).fetchone()[0]
+                stored_path = db_conn.execute(
+                    "SELECT path FROM documents WHERE user_id=2 AND kind='supporting_doc'"
+                ).fetchone()[0]
+                actions = {
+                    row["action"] for row in db_conn.execute(
+                        "SELECT action FROM application_audit WHERE actor_id=2"
+                    )
+                }
+            self.assertNotIn(b"PRIVATE KEY", encrypted_private)
+            self.assertNotIn(b"/adbe.pkcs7.detached", Path(stored_path).read_bytes())
+            self.assertTrue({
+                "signing_key_generated", "document_signed",
+                "document_signature_verified",
+            }.issubset(actions))
+
+            signed_pdf = download.data
+            with app.app_context():
+                db_conn = mod.db.get_db()
+                application = db_conn.execute(
+                    "SELECT id FROM account_applications WHERE user_id=2"
+                ).fetchone()
+                dek = mod.key_management.new_dek()
+                wrapped_dek = mod.key_management.wrap_dek(reviewer_public, dek)
+                db_conn.execute(
+                    "UPDATE account_applications SET status='pending_review',"
+                    "package_imported_at=?,wrapped_dek=? WHERE id=?",
+                    (mod.iso(mod.now()), wrapped_dek, application["id"]),
+                )
+                review_path = Path(tmp) / "st" / "review.pdf.bin"
+                review_path.parent.mkdir(parents=True, exist_ok=True)
+                encrypted_review = mod.key_management.encrypt_review_document(
+                    dek, signed_pdf, application_id=application["id"],
+                    user_id=2, kind="supporting_doc",
+                )
+                review_path.write_bytes(encrypted_review)
+                db_conn.execute(
+                    "INSERT INTO application_review_documents "
+                    "(application_id,kind,original_name,mime,path,size,sha256,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (application["id"], "supporting_doc", "supporting.pdf",
+                     "application/pdf", str(review_path), len(signed_pdf),
+                     hashlib.sha256(signed_pdf).hexdigest(), mod.iso(mod.now())),
+                )
+                admin_token = "admin-review-token"
+                db_conn.execute(
+                    "INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)",
+                    (hashlib.sha256(admin_token.encode()).hexdigest(), 1,
+                     mod.iso(mod.now() + mod.timedelta(hours=1))),
+                )
+                db_conn.commit()
+
+            blocked_sign = client.post(
+                "/api/me/documents/supporting_doc/sign",
+                headers=customer_headers,
+            )
+            self.assertEqual(blocked_sign.status_code, 409, blocked_sign.json)
+            admin_result = client.get(
+                f"/api/admin/applications/{application['id']}"
+                "/documents/supporting_doc/verify",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            self.assertEqual(admin_result.status_code, 200, admin_result.json)
+            self.assertEqual(admin_result.json["status"], "VALID")
 
     def test_layered(self): self.run_cipher("layered")
     def test_aes(self): self.run_cipher("aes")
