@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS documents (
     size          INTEGER NOT NULL,       -- ukuran file asli (plaintext)
     sha256        TEXT NOT NULL,          -- hash file asli, untuk cek integritas saat diunduh
     cipher        TEXT NOT NULL DEFAULT 'none',
+    signature_status TEXT NOT NULL DEFAULT 'not_signed',
     created_at    TEXT NOT NULL,
     UNIQUE (user_id, kind)
 );
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS account_applications (
                             'pending_key_delivery', 'pending_review', 'approved', 'rejected'
                         )),
     submitted_at        TEXT NOT NULL,
+    signature_consent_at TEXT,
     requested_at        TEXT,
     reviewed_by         INTEGER REFERENCES users(id),
     reviewed_at         TEXT,
@@ -135,6 +137,18 @@ def init_db(app):
                 "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'customer'"
             )
         app_columns = {row["name"] for row in conn.execute("PRAGMA table_info(account_applications)")}
+        if "signature_consent_at" not in app_columns:
+            conn.execute(
+                "ALTER TABLE account_applications ADD COLUMN signature_consent_at TEXT"
+            )
+        document_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(documents)")
+        }
+        if "signature_status" not in document_columns:
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN signature_status "
+                "TEXT NOT NULL DEFAULT 'not_signed'"
+            )
         if "requested_at" not in app_columns:
             conn.execute("ALTER TABLE account_applications ADD COLUMN requested_at TEXT")
         conn.execute("UPDATE account_applications SET requested_at=submitted_at "

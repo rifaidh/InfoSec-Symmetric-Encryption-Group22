@@ -21,9 +21,9 @@ Demo ini menunjukkan pembuatan key pair, signing PDF oleh nasabah, verifikasi ol
 | Tahap | Aktor dan tindakan | Hasil yang ditunjukkan |
 |---|---|---|
 | 1 | Nasabah mendaftar dengan data sintetis dan mengunggah dokumen, termasuk PDF untuk KTP dan/atau dokumen pendukung. | Aplikasi menampilkan status pendaftaran. Dokumen PDF tersedia pada panel tanda tangan. |
-| 2 | Nasabah membuka panel **Tanda tangan digital dokumen PDF**, lalu menekan **Buat key pair tanda tangan**. | Status menunjukkan identitas sertifikat dan RSA 2048 / SHA-256. Private key tidak ditampilkan. |
-| 3 | Nasabah menekan **Tanda tangani** pada PDF yang dipilih. | Aplikasi memberi konfirmasi bahwa dokumen telah ditandatangani. |
-| 4 | Nasabah menekan **Verifikasi** pada dokumen yang sama. | Aplikasi menampilkan `VALID`, identitas signer, dan waktu signing. |
+| 2 | Pada langkah keamanan pendaftaran, nasabah membaca dan mencentang persetujuan tanda tangan digital yang terpisah dari persetujuan pemrosesan data. | Form menjelaskan key pair dibuat otomatis, PDF yang didukung langsung ditandatangani, private key disimpan terenkripsi oleh server, dan sertifikat bersifat self-signed. |
+| 3 | Nasabah menekan **Kirim aplikasi** setelah mengisi seluruh formulir. | Sistem otomatis membuat RSA key pair. PDF KTP/dokumen pendukung ditandatangani sebelum dienkripsi; non-PDF tidak ditandatangani. Respons menyebut jumlah PDF yang ditandatangani. |
+| 4 | Nasabah login, membuka panel tanda tangan, lalu menekan **Verifikasi** pada PDF. | Aplikasi menampilkan `VALID`, identitas signer, dan waktu signing. Tidak perlu menekan tombol generate key atau sign terpisah. |
 | 5 | Nasabah menekan **Unduh PDF**, lalu membuka file hasil unduhan dengan Adobe Acrobat Reader atau PDF reader lain yang mendukung signature PDF. | Buka panel **Signatures/Tanda Tangan** dan validasi signature. Periksa keterangan integritas dokumen, bukan hanya cap visual pada halaman. |
 | 6 | Setelah salinan review diimpor (lihat alur Assignment 2 di bawah), admin login di `/admin`, memilih pendaftaran, lalu menekan **Verifikasi tanda tangan** pada dokumen PDF. | Admin melihat hasil `VALID` atau alasan `INVALID` di halaman review. |
 
@@ -63,4 +63,10 @@ Untuk menunjukkan kasus signature valid, deteksi perubahan, dan owner binding ta
 
 ```powershell
 python -m unittest discover -s tests -p "test_pdf_signing.py" -v
+```
+
+Untuk menguji bahwa persetujuan khusus diwajibkan dan signing dilakukan saat submit:
+
+```powershell
+python -m unittest discover -s tests -p "test_app_e2e.py" -v
 ```

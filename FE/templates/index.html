@@ -113,11 +113,12 @@
                   <div class="upload-note"><span aria-hidden="true">i</span> Dokumen akan diperiksa admin bank sebelum rekening aktif.</div>
                 </div>
                 <div class="register-step hidden" data-step="3">
-                  <div class="security-intro"><div class="security-emblem" aria-hidden="true">✳</div><div><strong>Amankan akunmu</strong><p>Buat kata sandi dan setujui pemrosesan data untuk mengirim aplikasi pembukaan rekening.</p></div></div>
+                  <div class="security-intro"><div class="security-emblem" aria-hidden="true">✳</div><div><strong>Amankan akunmu</strong><p>Buat kata sandi dan berikan persetujuan yang diperlukan untuk mengirim aplikasi pembukaan rekening.</p></div></div>
                   <label class="field-label" for="register-password">Kata sandi</label>
                   <div class="input-wrap"><span class="input-icon lock-icon" aria-hidden="true">⌑</span><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="Minimal 8 karakter" required><button class="password-toggle" type="button" data-toggle-password="register-password" aria-label="Tampilkan kata sandi">Lihat</button></div>
                   <div class="password-hint"><span class="hint-check">✓</span> Gunakan minimal 8 karakter yang tidak mudah ditebak.</div>
                   <label class="consent-card"><input id="consent_pdp" name="consent_pdp" type="checkbox" value="true" required><span class="custom-checkbox" aria-hidden="true"></span><span>Saya menyetujui pemrosesan data pribadi untuk keperluan pendaftaran dan layanan rekening, sesuai <a href="#privacy-note">pemberitahuan privasi</a>.</span></label>
+                  <label class="consent-card"><input id="consent_signature" name="consent_signature" type="checkbox" value="true" required><span class="custom-checkbox" aria-hidden="true"></span><span>Saya menyetujui Ruang membuat key pair tanda tangan untuk saya dan otomatis menandatangani file PDF KTP/dokumen pendukung yang saya unggah. Private key disimpan terenkripsi oleh server Ruang; sertifikat yang digunakan bersifat self-signed.</span></label>
                   <div class="review-card"><span class="review-icon">✓</span><span>Setelah dikirim, admin bank akan memeriksa aplikasi sebelum rekening diaktifkan.</span></div>
                 </div>
                 <div class="form-message" id="register-message" role="alert" aria-live="polite"></div>
@@ -162,6 +163,14 @@
             <div class="application-actions">
               <button class="secondary-button generate-signing-key" type="button">Buat key pair tanda tangan</button>
             </div>
+            <details class="certificate-details hidden">
+              <summary>Detail sertifikat</summary>
+              <dl class="certificate-metadata">
+                <div><dt>Nama pada sertifikat</dt><dd data-certificate-field="subject"></dd></div>
+                <div><dt>Berlaku hingga</dt><dd data-certificate-field="expires_at"></dd></div>
+                <div><dt>Fingerprint SHA-256</dt><dd data-certificate-field="fingerprint"></dd></div>
+              </dl>
+            </details>
             <div id="application-signature-documents"></div>
           </div>
           <div class="application-package hidden" id="application-request">
@@ -211,7 +220,16 @@
           <div class="signature-panel hidden" id="dashboard-signature-panel">
             <div>
               <strong>Key pair tanda tangan digital</strong>
+              <p>Untuk pendaftaran baru, key pair dan tanda tangan PDF dibuat otomatis setelah persetujuan saat mendaftar.</p>
               <p id="dashboard-signing-key-status">Status kunci tanda tangan sedang dimuat.</p>
+              <details class="certificate-details hidden">
+                <summary>Detail sertifikat</summary>
+                <dl class="certificate-metadata">
+                  <div><dt>Nama pada sertifikat</dt><dd data-certificate-field="subject"></dd></div>
+                  <div><dt>Berlaku hingga</dt><dd data-certificate-field="expires_at"></dd></div>
+                  <div><dt>Fingerprint SHA-256</dt><dd data-certificate-field="fingerprint"></dd></div>
+                </dl>
+              </details>
             </div>
             <button class="secondary-button generate-signing-key" type="button">Buat key pair</button>
           </div>

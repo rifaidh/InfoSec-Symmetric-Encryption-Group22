@@ -70,6 +70,9 @@ input[type=file] { max-width: 100%; color: var(--muted); font-size: 10px; }
 .review-document strong, .review-document small { display: block; }
 .review-document strong { font-size: 10px; }
 .review-document small { margin-top: 4px; color: var(--muted); font-size: 9px; }
+.signature-verification-message { flex: 1 0 100%; margin: 2px 0 0; padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.signature-verification-message.valid { color: #35562d; background: #e6f0df; }
+.signature-verification-message.invalid { color: #843e34; background: #f6e8e3; }
 .admin-message { margin: 0 0 18px; padding: 11px 14px; border-radius: 9px; color: #843e34; background: #f6e8e3; font-size: 11px; }
 .admin-message.success { color: #506244; background: #eaf0e3; }
 .admin-footnote { margin-top: 18px; color: var(--muted); font-size: 9px; }

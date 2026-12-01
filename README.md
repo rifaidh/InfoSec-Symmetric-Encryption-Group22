@@ -24,7 +24,7 @@ The WhatsApp recipient defaults to `6285718899160`. To change it, set `BANK_REVI
 ## Account application workflow
 
 1. Applicant submits the existing registration form and required files.
-2. The app stores customer-encrypted files; the application waits for an admin request. A PDF owner can generate a signing key and sign their KTP/supporting PDF while the application is pending. No account number is shown.
+2. After the applicant accepts the separate digital-signature consent, registration automatically creates an RSA key pair and signs uploaded KTP/supporting documents that are PDFs. Non-PDF documents are stored without a PDF signature. All uploads are encrypted for customer storage, and the application waits for an admin request. No account number is shown.
 3. Admin requests access. Applicant accepts in their own session; their browser generates a DEK, encrypts review copies of the already-signed documents, and wraps the DEK for the admin.
 4. Applicant sends the RSA-wrapped-key JSON as text through WhatsApp after granting access.
 5. Admin pastes the JSON into the import form, reviews documents, then approves or rejects with a reason.
@@ -37,7 +37,7 @@ For this class prototype, the account number is reserved internally at registrat
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | /api/register | Submit account application; returns application ID/status only. |
+| POST | /api/register | Submit account application; creates a signing key and signs eligible PDFs after explicit consent. |
 | POST | /api/login | Create bearer session and return role/application status. |
 | GET | /api/session | Return current session role and status. |
 | GET | /api/me/application | Applicant checks status and rejection reason. |
@@ -54,7 +54,7 @@ For this class prototype, the account number is reserved internally at registrat
 | GET | /api/me | Active customer's profile, account, and own documents. |
 | GET | /api/me/documents/{kind} | Download own document only. |
 | GET | /api/me/keys | Read public signing-key and certificate metadata. |
-| POST | /api/me/keys/generate | Generate an RSA-2048 key pair and self-signed X.509 certificate if absent. |
+| POST | /api/me/keys/generate | Generate an RSA-2048 key pair and self-signed X.509 certificate if absent (normally created at registration). |
 | POST | /api/me/documents/{kind}/sign | Embed a detached CMS signature in the owner's PDF. |
 | GET | /api/me/documents/{kind}/verify | Verify PDF integrity and owner binding. |
 | GET | /api/admin/applications/{id}/documents/{kind}/verify | Verify a decrypted review-copy PDF and its owner binding. |

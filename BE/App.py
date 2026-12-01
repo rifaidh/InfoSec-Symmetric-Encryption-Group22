@@ -187,6 +187,8 @@ def validate_registration(form, files):
         e["password"] = "Minimal 8 karakter"
     if form.get("consent_pdp", "").lower() not in ("true", "1", "on", "yes"):
         e["consent_pdp"] = "Persetujuan pemrosesan data pribadi wajib"
+    if form.get("consent_signature", "").lower() not in ("true", "1", "on", "yes"):
+        e["consent_signature"] = "Persetujuan tanda tangan digital wajib"
 
     uploads = {}
     for kind, exts in ALLOWED_FILES.items():
@@ -265,36 +267,85 @@ def register():
 
         app_cursor = conn.execute(
             "INSERT INTO account_applications "
-            "(user_id,status,submitted_at,admin_key_id) VALUES (?,?,?,?)",
-            (uid, "pending_key_delivery", ts, reviewer["id"]),
+            "(user_id,status,submitted_at,signature_consent_at,admin_key_id) "
+            "VALUES (?,?,?,?,?)",
+            (uid, "pending_key_delivery", ts, ts, reviewer["id"]),
         )
         application_id = app_cursor.lastrowid
 
+        key_id, public_pem, certificate_pem, encrypted_private_key = (
+            pdf_signing.generate_user_keypair(
+                uid, d["full_name"], d["email"].lower()
+            )
+        )
+        conn.execute(
+            "INSERT INTO user_keys "
+            "(user_id,key_id,public_key_pem,certificate_pem,encrypted_private_key,"
+            "algorithm,created_at) VALUES (?,?,?,?,?,?,?)",
+            (uid, key_id, public_pem, certificate_pem, encrypted_private_key,
+             pdf_signing.ALGORITHM, ts),
+        )
+        private_key = pdf_signing.load_user_private_key(
+            encrypted_private_key, uid, key_id
+        )
+
         user_dir = STORAGE_DIR / str(uid)
         user_dir.mkdir(parents=True, exist_ok=True)
+        signed_documents = []
         for kind, (name, data) in uploads.items():
+            if kind in ("ktp", "supporting_doc") and Path(name).suffix.lower() == ".pdf":
+                data = pdf_signing.sign_pdf(data, private_key, certificate_pem)
+                uploads[kind] = (name, data)
+                signed_documents.append(kind)
             path = user_dir / f"{secrets.token_hex(16)}.bin"
             path.write_bytes(hooks.protect(data, user_id=uid, purpose=kind))
             written.append(path)
             conn.execute(
                 "INSERT INTO documents (user_id, kind, original_name, mime, path, size,"
-                " sha256, cipher, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                " sha256, cipher, signature_status, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (uid, kind, name, mimetypes.guess_type(name)[0] or "application/octet-stream",
                  str(path), len(data), hashlib.sha256(data).hexdigest(),
-                 hooks.cipher_for(kind), ts),
+                 hooks.cipher_for(kind),
+                 "signed" if kind in signed_documents else "not_signed", ts),
+            )
+        audit_application(
+            conn, application_id, uid, "signing_key_generated", "success",
+            detail="during_registration",
+        )
+        for kind in signed_documents:
+            audit_application(
+                conn, application_id, uid, "document_signed", "success", kind,
+                detail="during_registration",
             )
         audit_application(conn, application_id, uid, "application_submitted", "success")
         conn.commit()
+    except pdf_signing.PDFSigningError as exc:
+        conn.rollback()
+        for path in written:
+            path.unlink(missing_ok=True)
+        status = 503 if isinstance(exc, pdf_signing.SigningConfigurationError) else 422
+        return err(str(exc), status)
     except Exception:
         conn.rollback()
         for p in written:
             p.unlink(missing_ok=True)
         raise
 
+    signing_summary = (
+        f"{len(signed_documents)} dokumen PDF ditandatangani."
+        if signed_documents
+        else "Tidak ada file PDF yang dapat ditandatangani; file non-PDF tidak ditandatangani."
+    )
     return jsonify({
-        "message": "Pendaftaran diterima dan menunggu pemeriksaan admin bank",
+        "message": (
+            "Pendaftaran diterima. Key pair tanda tangan dibuat otomatis. "
+            + signing_summary
+        ),
         "application_id": application_id,
         "status": "pending_request",
+        "signing_key_created": True,
+        "signed_documents": signed_documents,
     }), 201
 
 
@@ -356,7 +407,8 @@ def my_application():
         (g.user_id,),
     ).fetchone()
     documents = conn.execute(
-        "SELECT kind,original_name,mime,size FROM documents WHERE user_id=? ORDER BY kind",
+        "SELECT kind,original_name,mime,size,signature_status "
+        "FROM documents WHERE user_id=? ORDER BY kind",
         (g.user_id,),
     ).fetchall()
     if not row:
@@ -762,7 +814,7 @@ def me():
     conn = db.get_db()
     u = conn.execute("SELECT * FROM users WHERE id=?", (g.user_id,)).fetchone()
     profile = json.loads(hooks.unprotect(u["profile"], user_id=u["id"], purpose="profile"))
-    docs = conn.execute("SELECT kind, original_name, mime, size, created_at "
+    docs = conn.execute("SELECT kind, original_name, mime, size, signature_status, created_at "
                         "FROM documents WHERE user_id=?", (g.user_id,)).fetchall()
     return jsonify({
         "profile": profile,
@@ -894,7 +946,8 @@ def sign_my_document(kind):
             hooks.protect(signed, user_id=g.user_id, purpose=kind)
         )
         conn.execute(
-            "UPDATE documents SET path=?,size=?,sha256=?,mime='application/pdf' "
+            "UPDATE documents SET path=?,size=?,sha256=?,mime='application/pdf',"
+            "signature_status='signed' "
             "WHERE user_id=? AND kind=?",
             (str(new_path), len(signed), hashlib.sha256(signed).hexdigest(),
              g.user_id, kind),

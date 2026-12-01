@@ -142,8 +142,14 @@
           verify.type = "button";
           verify.className = "secondary-button";
           verify.textContent = "Verifikasi tanda tangan";
-          verify.addEventListener("click", () => verifyReviewDocument(id, doc, verify));
-          row.append(verify);
+          const verificationMessage = document.createElement("p");
+          verificationMessage.className = "signature-verification-message hidden";
+          verificationMessage.setAttribute("role", "status");
+          verificationMessage.setAttribute("aria-live", "polite");
+          verify.addEventListener("click", () =>
+            verifyReviewDocument(id, doc, verify, verificationMessage)
+          );
+          row.append(verify, verificationMessage);
         }
         docs.append(row);
       });
@@ -176,7 +182,7 @@
     }
   }
 
-  async function verifyReviewDocument(id, doc, button) {
+  async function verifyReviewDocument(id, doc, button, resultElement) {
     button.disabled = true;
     try {
       const { body } = await api(
@@ -186,9 +192,18 @@
       const message = body.status === "VALID"
         ? `VALID · ${body.signer} · ${body.signing_time || "waktu tidak tersedia"}`
         : `INVALID · ${body.reason}`;
-      showMessage(message, body.status === "VALID");
+      resultElement.textContent = message;
+      resultElement.classList.toggle("valid", body.status === "VALID");
+      resultElement.classList.toggle("invalid", body.status !== "VALID");
+      resultElement.classList.remove("hidden");
+      resultElement.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (error) {
-      if (!handleAuthError(error)) showMessage(error.message);
+      if (!handleAuthError(error)) {
+        resultElement.textContent = error.message;
+        resultElement.classList.remove("hidden", "valid");
+        resultElement.classList.add("invalid");
+        resultElement.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
     } finally {
       button.disabled = false;
     }
